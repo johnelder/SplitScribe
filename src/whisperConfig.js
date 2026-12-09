@@ -1,0 +1,293 @@
+const fs = require('fs');
+const path = require('path');
+
+const CONFIG_DIR = path.join(__dirname, '..', 'config');
+const CONFIG_FILE = path.join(CONFIG_DIR, 'whisper.config.json');
+const MODELS_DIR = path.join(__dirname, '..', 'models', 'whisper');
+
+const WHISPER_MODELS = [
+  {
+    id: 'onnx-community/whisper-tiny.en',
+    name: 'Tiny (English)',
+    englishOnly: true,
+    approxSize: '~75 MB (q8)',
+    speed: 'Fastest',
+    accuracy: 'Basic',
+    description: 'Ultra-fast English transcription; ideal for quick tests or low-CPU machines.',
+  },
+  {
+    id: 'onnx-community/whisper-tiny',
+    name: 'Tiny (Multilingual)',
+    englishOnly: false,
+    approxSize: '~75 MB (q8)',
+    speed: 'Fastest',
+    accuracy: 'Basic',
+    description: 'Ultra-fast multilingual model supporting 99 languages.',
+  },
+  {
+    id: 'onnx-community/whisper-base.en',
+    name: 'Base (English)',
+    englishOnly: true,
+    approxSize: '~115 MB (q8)',
+    speed: 'Very Fast',
+    accuracy: 'Good',
+    recommended: true,
+    description: 'Recommended default for English audio — strong accuracy with fast CPU turnaround.',
+  },
+  {
+    id: 'onnx-community/whisper-base',
+    name: 'Base (Multilingual)',
+    englishOnly: false,
+    approxSize: '~115 MB (q8)',
+    speed: 'Very Fast',
+    accuracy: 'Good',
+    description: 'Balanced speed and accuracy across 99 languages.',
+  },
+  {
+    id: 'onnx-community/whisper-small.en',
+    name: 'Small (English)',
+    englishOnly: true,
+    approxSize: '~280 MB (q8)',
+    speed: 'Moderate',
+    accuracy: 'High',
+    description: 'Noticeably higher English accuracy for meetings, lectures, and noisy rooms.',
+  },
+  {
+    id: 'onnx-community/whisper-small',
+    name: 'Small (Multilingual)',
+    englishOnly: false,
+    approxSize: '~280 MB (q8)',
+    speed: 'Moderate',
+    accuracy: 'High',
+    description: 'High-accuracy multilingual transcription and translation.',
+  },
+  {
+    id: 'Xenova/whisper-medium.en',
+    name: 'Medium (English)',
+    englishOnly: true,
+    approxSize: '~800 MB (q8)',
+    speed: 'Slower',
+    accuracy: 'Very High',
+    description: 'Studio-grade English transcription accuracy; heavier RAM/CPU usage.',
+  },
+  {
+    id: 'Xenova/whisper-medium',
+    name: 'Medium (Multilingual)',
+    englishOnly: false,
+    approxSize: '~800 MB (q8)',
+    speed: 'Slower',
+    accuracy: 'Very High',
+    description: 'Studio-grade multilingual transcription and translation.',
+  },
+  {
+    id: 'onnx-community/whisper-large-v3-turbo',
+    name: 'Large v3 Turbo (Multilingual)',
+    englishOnly: false,
+    approxSize: '~850 MB (q8)',
+    speed: 'Slower',
+    accuracy: 'Best',
+    description: 'Latest Whisper v3 Turbo multilingual model with top-tier accuracy.',
+  },
+];
+
+const LANGUAGES = [
+  { code: 'auto', label: 'Auto-detect' },
+  { code: 'en', label: 'English' },
+  { code: 'es', label: 'Spanish' },
+  { code: 'fr', label: 'French' },
+  { code: 'de', label: 'German' },
+  { code: 'it', label: 'Italian' },
+  { code: 'pt', label: 'Portuguese' },
+  { code: 'nl', label: 'Dutch' },
+  { code: 'ja', label: 'Japanese' },
+  { code: 'ko', label: 'Korean' },
+  { code: 'zh', label: 'Chinese' },
+];
+
+const VALID_DTYPES = ['q8', 'q4', 'fp32', 'fp16'];
+const VALID_DEVICES = ['cpu', 'dml'];
+const VALID_TASKS = ['transcribe', 'translate'];
+
+function getDefaultWhisperConfig() {
+  return {
+    enabled: false,
+    autoTranscribe: true,
+    modelId: 'onnx-community/whisper-base.en',
+    dtype: 'q8',
+    device: 'cpu',
+    language: 'auto',
+    task: 'transcribe',
+    returnTimestamps: true,
+    chunkLengthS: 30,
+    strideLengthS: 5,
+    updatedAt: null,
+  };
+}
+
+function normalizeWhisperConfig(input = {}, existing = null) {
+  const base = existing || getDefaultWhisperConfig();
+  const validModelIds = new Set(WHISPER_MODELS.map((m) => m.id));
+  const legacyAliases = {
+    'onnx-community/whisper-medium.en': 'Xenova/whisper-medium.en',
+    'onnx-community/whisper-medium': 'Xenova/whisper-medium',
+  };
+
+  const rawModelId = typeof input.modelId === 'string' ? legacyAliases[input.modelId] || input.modelId : null;
+  const modelId = rawModelId && validModelIds.has(rawModelId) ? rawModelId : base.modelId;
+
+  const dtype = VALID_DTYPES.includes(input.dtype) ? input.dtype : base.dtype;
+  const device = VALID_DEVICES.includes(input.device) ? input.device : base.device;
+  const task = VALID_TASKS.includes(input.task) ? input.task : base.task;
+  const language =
+    typeof input.language === 'string' && input.language.trim()
+      ? input.language.trim()
+      : base.language;
+
+  const parsedChunk = Number(input.chunkLengthS);
+  const chunkLengthS =
+    Number.isFinite(parsedChunk) && parsedChunk >= 10 && parsedChunk <= 30
+      ? Math.round(parsedChunk)
+      : base.chunkLengthS;
+
+  const parsedStride = Number(input.strideLengthS);
+  const strideLengthS =
+    Number.isFinite(parsedStride) && parsedStride >= 0 && parsedStride < chunkLengthS
+      ? Math.round(parsedStride)
+      : Math.min(base.strideLengthS, chunkLengthS - 1);
+
+  return {
+    enabled: input.enabled !== undefined ? Boolean(input.enabled) : Boolean(base.enabled),
+    autoTranscribe:
+      input.autoTranscribe !== undefined
+        ? Boolean(input.autoTranscribe)
+        : Boolean(base.autoTranscribe),
+    modelId,
+    dtype,
+    device,
+    language,
+    task,
+    returnTimestamps:
+      input.returnTimestamps !== undefined
+        ? Boolean(input.returnTimestamps)
+        : Boolean(base.returnTimestamps),
+    chunkLengthS,
+    strideLengthS,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function loadWhisperConfig() {
+  const defaults = getDefaultWhisperConfig();
+  if (!fs.existsSync(CONFIG_FILE)) {
+    return defaults;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    return normalizeWhisperConfig(parsed, defaults);
+  } catch (_err) {
+    return defaults;
+  }
+}
+
+function saveWhisperConfig(partial) {
+  const current = loadWhisperConfig();
+  const next = normalizeWhisperConfig(partial, current);
+  fs.mkdirSync(CONFIG_DIR, { recursive: true });
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2), 'utf8');
+  return next;
+}
+
+function getModelDir(modelId) {
+  const parts = String(modelId || '').split('/').filter(Boolean);
+  return path.join(MODELS_DIR, ...parts);
+}
+
+function getDirStats(dirPath) {
+  let bytes = 0;
+  let onnxCount = 0;
+  let fileCount = 0;
+
+  if (!fs.existsSync(dirPath)) {
+    return { bytes, onnxCount, fileCount };
+  }
+
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch (_e) {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        fileCount += 1;
+        if (entry.name.endsWith('.onnx')) {
+          onnxCount += 1;
+        }
+        try {
+          bytes += fs.statSync(full).size;
+        } catch (_e) {
+          // ignore transient file
+        }
+      }
+    }
+  }
+
+  return { bytes, onnxCount, fileCount };
+}
+
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function listModelsWithStatus() {
+  fs.mkdirSync(MODELS_DIR, { recursive: true });
+  return WHISPER_MODELS.map((m) => {
+    const dir = getModelDir(m.id);
+    const stats = getDirStats(dir);
+    // Whisper ONNX models need at least encoder + decoder onnx files (2+)
+    const downloaded = stats.onnxCount >= 2;
+    return {
+      ...m,
+      downloaded,
+      onnxCount: stats.onnxCount,
+      fileCount: stats.fileCount,
+      diskBytes: stats.bytes,
+      diskSizeFormatted: downloaded ? formatBytes(stats.bytes) : 'Not downloaded',
+    };
+  });
+}
+
+function deleteDownloadedModel(modelId) {
+  const valid = WHISPER_MODELS.some((m) => m.id === modelId);
+  if (!valid) {
+    throw new Error(`Unknown Whisper model: ${modelId}`);
+  }
+  const dir = getModelDir(modelId);
+  if (fs.existsSync(dir)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return listModelsWithStatus();
+}
+
+module.exports = {
+  MODELS_DIR,
+  WHISPER_MODELS,
+  LANGUAGES,
+  getDefaultWhisperConfig,
+  normalizeWhisperConfig,
+  loadWhisperConfig,
+  saveWhisperConfig,
+  getModelDir,
+  listModelsWithStatus,
+  deleteDownloadedModel,
+};

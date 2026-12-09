@@ -10,6 +10,7 @@ const {
   sanitizeLlmConfigForClient,
   testLlmConnection,
 } = require('./src/llmConfig');
+const { WhisperService } = require('./src/whisperService');
 
 const PORT = Number(process.env.PORT) || 3000;
 const RECORDINGS_DIR = path.join(__dirname, 'recordings');
@@ -18,6 +19,7 @@ fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
 
 const app = express();
 const recorder = new AudioRecorder({ recordingsDir: RECORDINGS_DIR });
+const whisper = new WhisperService({ recordingsDir: RECORDINGS_DIR });
 
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
@@ -67,6 +69,8 @@ function listRecordings() {
       const isWav = filename.endsWith('.wav');
       const isActive = filename === activeFilename;
       const wavInfo = isWav && !isActive ? readWavInfo(fullPath, stat.size) : null;
+      const hasTranscript = isWav && !isActive ? whisper.hasTranscript(filename) : false;
+      const baseName = isWav ? filename.replace(/\.wav$/i, '') : null;
 
       return {
         filename,
@@ -80,6 +84,9 @@ function listRecordings() {
         durationFormatted: wavInfo ? wavInfo.durationFormatted : isActive ? 'Recording…' : '—',
         sampleRate: wavInfo ? wavInfo.sampleRate : null,
         channels: wavInfo ? wavInfo.channels : null,
+        hasTranscript,
+        transcriptTxtUrl: hasTranscript ? `/recordings/${encodeURIComponent(`${baseName}.transcript.txt`)}` : null,
+        transcriptJsonUrl: hasTranscript ? `/recordings/${encodeURIComponent(`${baseName}.transcript.json`)}` : null,
         url: `/recordings/${encodeURIComponent(filename)}`,
       };
     })
@@ -104,6 +111,47 @@ recorder.on('split', (entry) => broadcast('split', entry));
 recorder.on('logsCleared', () => broadcast('logsCleared', {}));
 recorder.on('recordingsChanged', () => broadcast('recordingsChanged', listRecordings()));
 
+// Auto-transcribe each saved .wav piece after it closes if Whisper autoTranscribe is enabled
+recorder.on('partClosed', (partMeta) => {
+  if (whisper.config.enabled && whisper.config.autoTranscribe && partMeta && partMeta.filename) {
+    try {
+      whisper.enqueueTranscription(partMeta.filename, { reason: `auto_${partMeta.reason || 'piece'}` });
+      recorder.logEvent(
+        'WHISPER_QUEUED',
+        `Queued ${partMeta.filename} for Whisper AI transcription (${whisper.config.modelId})`,
+        { filename: partMeta.filename, modelId: whisper.config.modelId }
+      );
+    } catch (err) {
+      recorder.logEvent('ERROR', `Could not queue ${partMeta.filename} for Whisper: ${err.message}`);
+    }
+  }
+});
+
+whisper.on('config', (cfg) => broadcast('whisperConfig', cfg));
+whisper.on('models', (models) => broadcast('whisperModels', models));
+whisper.on('download', (dl) => broadcast('whisperDownload', dl));
+whisper.on('queue', (q) => broadcast('whisperQueue', q));
+whisper.on('transcript', (data) => {
+  const preview = data.text ? `"${data.text.slice(0, 110)}${data.text.length > 110 ? '…' : ''}"` : '(no speech detected)';
+  recorder.logEvent(
+    'WHISPER_TRANSCRIBED',
+    `Transcribed ${data.filename} in ${(data.processingMs / 1000).toFixed(1)}s — ${preview}`,
+    {
+      filename: data.filename,
+      modelId: data.modelId,
+      processingMs: data.processingMs,
+      audioDurationMs: data.audioDurationMs,
+      chunkCount: data.chunks ? data.chunks.length : 0,
+    }
+  );
+  broadcast('whisperTranscript', data);
+  broadcast('recordingsChanged', listRecordings());
+});
+whisper.on('transcriptError', (errData) => {
+  recorder.logEvent('ERROR', `Whisper transcription failed for ${errData.filename}: ${errData.error}`);
+  broadcast('whisperError', errData);
+});
+
 // --- Views ---
 app.get('/', async (_req, res) => {
   let devices = [];
@@ -122,6 +170,7 @@ app.get('/', async (_req, res) => {
     recordings: listRecordings(),
     llmConfig: sanitizeLlmConfigForClient(loadLlmConfig()),
     llmPresets: PROVIDER_PRESETS,
+    whisperState: whisper.getState(),
     platform: process.platform,
   });
 });
@@ -158,6 +207,7 @@ app.get('/api/events', (req, res) => {
       status: recorder.getStatus(),
       logs: recorder.getLogs(),
       recordings: listRecordings(),
+      whisper: whisper.getState(),
     })}\n\n`
   );
 
@@ -270,6 +320,74 @@ app.post('/api/llm/test', async (req, res) => {
   }
 });
 
+// --- Whisper AI Routes ---
+app.get('/api/whisper/state', (_req, res) => {
+  res.json({ ok: true, state: whisper.getState() });
+});
+
+app.post('/api/whisper/config', (req, res) => {
+  try {
+    const config = whisper.updateConfig(req.body || {});
+    res.json({ ok: true, config, state: whisper.getState() });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/whisper/models/download', (req, res) => {
+  const { modelId, dtype, device } = req.body || {};
+  if (!modelId) {
+    return res.status(400).json({ ok: false, error: 'modelId is required.' });
+  }
+  if (whisper.downloadState.active) {
+    return res.status(409).json({
+      ok: false,
+      error: `Already downloading ${whisper.downloadState.modelId}.`,
+    });
+  }
+
+  // Kick off download in background worker and stream progress over SSE
+  whisper.downloadModel(modelId, { dtype, device }).catch(() => {
+    // Error state is already emitted via whisperDownload SSE event
+  });
+
+  res.status(202).json({
+    ok: true,
+    started: true,
+    modelId,
+    download: whisper.downloadState,
+  });
+});
+
+app.delete('/api/whisper/models/:owner/:repo', async (req, res) => {
+  try {
+    const modelId = `${req.params.owner}/${req.params.repo}`;
+    const models = await whisper.deleteModel(modelId);
+    res.json({ ok: true, models });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/whisper/transcribe', (req, res) => {
+  try {
+    const { filename } = req.body || {};
+    const result = whisper.enqueueTranscription(filename, { reason: 'manual' });
+    res.status(202).json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/whisper/transcript/:filename', (req, res) => {
+  const safeName = path.basename(req.params.filename || '');
+  const transcript = whisper.readTranscript(safeName);
+  if (!transcript) {
+    return res.status(404).json({ ok: false, error: 'Transcript not found for this recording.' });
+  }
+  res.json({ ok: true, transcript });
+});
+
 app.get('/api/recordings', (_req, res) => {
   res.json({ ok: true, recordings: listRecordings() });
 });
@@ -291,6 +409,15 @@ app.delete('/api/recordings/:filename', (req, res) => {
 
   try {
     fs.unlinkSync(fullPath);
+    if (safeName.toLowerCase().endsWith('.wav')) {
+      const base = safeName.replace(/\.wav$/i, '');
+      for (const suffix of ['.transcript.json', '.transcript.txt']) {
+        const paired = path.join(RECORDINGS_DIR, `${base}${suffix}`);
+        if (fs.existsSync(paired)) {
+          fs.unlinkSync(paired);
+        }
+      }
+    }
     broadcast('recordingsChanged', listRecordings());
     res.json({ ok: true });
   } catch (err) {
@@ -303,6 +430,7 @@ async function handleShutdown() {
   if (recorder.state !== 'idle') {
     await recorder.stop();
   }
+  await whisper.shutdown();
   process.exit(0);
 }
 

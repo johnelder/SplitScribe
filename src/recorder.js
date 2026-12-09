@@ -157,6 +157,10 @@ class AudioRecorder extends EventEmitter {
     this.emit('logsCleared');
   }
 
+  logEvent(type, message, details = {}) {
+    return this._addLog(type, message, details);
+  }
+
   _addLog(type, message, details = {}) {
     const now = new Date();
     const sessionElapsedMs = this.sessionStartTime ? now.getTime() - this.sessionStartTime : 0;
@@ -519,6 +523,11 @@ class AudioRecorder extends EventEmitter {
     });
 
     this.emit('split', logEntry);
+    this.emit('partClosed', {
+      partNumber: closedPartNumber,
+      reason,
+      ...closedMeta,
+    });
     this.emit('status', this.getStatus());
     this.emit('recordingsChanged');
     return logEntry;
@@ -584,6 +593,7 @@ class AudioRecorder extends EventEmitter {
     }
 
     let finalPartMeta = null;
+    let closedFinalPart = null;
     if (this.currentWriter) {
       finalPartMeta = this.currentWriter.close();
       // Remove empty 44-byte file if ffmpeg failed immediately before capturing any audio
@@ -594,10 +604,12 @@ class AudioRecorder extends EventEmitter {
           // ignore
         }
       } else {
-        this.completedParts.push({
+        closedFinalPart = {
           partNumber: this.partNumber,
+          reason: 'session_stop',
           ...finalPartMeta,
-        });
+        };
+        this.completedParts.push(closedFinalPart);
       }
       this.currentWriter = null;
     }
@@ -662,6 +674,9 @@ class AudioRecorder extends EventEmitter {
 
     this.emit('status', this.getStatus());
     this.emit('recordingsChanged');
+    if (closedFinalPart && closedFinalPart.pcmBytes > 0) {
+      this.emit('partClosed', closedFinalPart);
+    }
     this.emit('sessionFinalized');
   }
 }

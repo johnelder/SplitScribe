@@ -1,4 +1,6 @@
 node_modules/
 recordings/
+models/
 config/llm.config.json
+config/whisper.config.json
 .env

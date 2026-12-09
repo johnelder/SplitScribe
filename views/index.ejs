@@ -17,6 +17,10 @@
         </div>
       </div>
       <div class="topbar-right">
+        <button type="button" class="btn btn-whisper-nav" id="openWhisperModalBtn">
+          <span class="whisper-dot" id="whisperNavDot"></span>
+          <span id="whisperNavLabel">Whisper AI</span>
+        </button>
         <span class="conn-pill" id="sseStatus">Connecting…</span>
         <span class="state-badge state-<%= status.state %>" id="stateBadge">
           <%= status.state === 'idle' ? 'IDLE' : status.state === 'waiting_for_quiet' ? 'WAITING FOR QUIET' : 'RECORDING' %>
@@ -242,10 +246,15 @@
       <div class="card-header">
         <div>
           <h2>4. Saved Recording Segments</h2>
-          <p class="card-sub">Files saved in <code>recordings/</code> — closed segments are immediately playable and downloadable.</p>
+          <p class="card-sub">Files saved in <code>recordings/</code> — closed segments are immediately playable, downloadable, and ready for Whisper AI transcription.</p>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" id="refreshRecordingsBtn">↻ Refresh</button>
+        <div class="header-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="openWhisperFromRecsBtn">⚙ Whisper Settings</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="refreshRecordingsBtn">↻ Refresh</button>
+        </div>
       </div>
+
+      <div id="whisperQueueBanner" class="whisper-queue-banner hidden"></div>
 
       <div id="recordingsList" class="recordings-list">
         <% if (recordings.length === 0) { %>
@@ -338,8 +347,148 @@
     </section>
   </div>
 
+  <!-- Whisper AI Settings Modal -->
+  <div id="whisperModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="whisperModalTitle">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div class="header-title-group">
+          <h2 id="whisperModalTitle">Whisper AI Settings &amp; Models</h2>
+          <span class="saved-pill" id="whisperSavedPill">Saved</span>
+        </div>
+        <button type="button" class="modal-close" id="closeWhisperModalBtn" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="whisper-info-tip">
+          <strong>Piece-by-piece processing:</strong> Whisper runs in a dedicated background worker on each saved 20 MB quiet-split WAV file so live recording never drops frames and sentences aren't cut mid-word.
+        </div>
+
+        <div class="whisper-toggles-row">
+          <label class="toggle-chip">
+            <input type="checkbox" id="whisperEnabled" <%= whisperState.config.enabled ? 'checked' : '' %> />
+            <span>Enable Whisper AI</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="whisperAutoTranscribe" <%= whisperState.config.autoTranscribe ? 'checked' : '' %> />
+            <span>Auto-transcribe saved pieces on split / stop</span>
+          </label>
+        </div>
+
+        <!-- Live Model Download Progress -->
+        <div id="whisperDownloadBox" class="whisper-download-box hidden">
+          <div class="progress-header">
+            <strong id="whisperDownloadTitle">Downloading model…</strong>
+            <span class="mono" id="whisperDownloadPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="whisperDownloadBar" style="width: 0%"></div>
+          </div>
+          <div class="hint mono" id="whisperDownloadFile"></div>
+        </div>
+
+        <!-- Model Catalog & Downloader -->
+        <div class="modal-section">
+          <div class="section-label-row">
+            <h3>1. Choose &amp; Download Model</h3>
+            <span class="hint">Stored locally in <code>models/whisper/</code></span>
+          </div>
+          <div id="whisperModelsList" class="whisper-models-list"></div>
+        </div>
+
+        <!-- Transcription Settings -->
+        <div class="modal-section">
+          <h3>2. Transcription Options</h3>
+          <div class="whisper-settings-grid">
+            <div class="field">
+              <label for="whisperDtype">Quantization / Precision</label>
+              <select id="whisperDtype" class="input">
+                <option value="q8" <%= whisperState.config.dtype === 'q8' ? 'selected' : '' %>>q8 — 8-bit Quantized (Recommended)</option>
+                <option value="q4" <%= whisperState.config.dtype === 'q4' ? 'selected' : '' %>>q4 — 4-bit Compact (Smallest RAM)</option>
+                <option value="fp32" <%= whisperState.config.dtype === 'fp32' ? 'selected' : '' %>>fp32 — Full Precision (Largest)</option>
+                <option value="fp16" <%= whisperState.config.dtype === 'fp16' ? 'selected' : '' %>>fp16 — Half Precision</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="whisperDevice">Compute Device</label>
+              <select id="whisperDevice" class="input">
+                <option value="cpu" <%= whisperState.config.device === 'cpu' ? 'selected' : '' %>>CPU (Most reliable)</option>
+                <option value="dml" <%= whisperState.config.device === 'dml' ? 'selected' : '' %>>DirectML GPU (Windows GPU)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="whisperLanguage">Language</label>
+              <select id="whisperLanguage" class="input">
+                <% whisperState.languages.forEach(function(lang) { %>
+                  <option value="<%= lang.code %>" <%= whisperState.config.language === lang.code ? 'selected' : '' %>><%= lang.label %></option>
+                <% }); %>
+              </select>
+              <span class="hint" id="whisperLangHint">Auto-detect works on multilingual models</span>
+            </div>
+
+            <div class="field">
+              <label for="whisperTask">Task</label>
+              <select id="whisperTask" class="input">
+                <option value="transcribe" <%= whisperState.config.task === 'transcribe' ? 'selected' : '' %>>Transcribe (original language)</option>
+                <option value="translate" <%= whisperState.config.task === 'translate' ? 'selected' : '' %>>Translate to English</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="whisperChunkLength">Chunk Length (seconds)</label>
+              <input type="number" id="whisperChunkLength" class="input" min="10" max="30" step="1" value="<%= whisperState.config.chunkLengthS %>" />
+            </div>
+
+            <div class="field">
+              <label for="whisperStrideLength">Overlap Stride (seconds)</label>
+              <input type="number" id="whisperStrideLength" class="input" min="0" max="15" step="1" value="<%= whisperState.config.strideLengthS %>" />
+            </div>
+          </div>
+
+          <div class="whisper-checkbox-row">
+            <label class="toggle-chip">
+              <input type="checkbox" id="whisperReturnTimestamps" <%= whisperState.config.returnTimestamps ? 'checked' : '' %> />
+              <span>Include segment timestamps</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="hint">Settings save automatically to browser localStorage &amp; server config.</span>
+        <button type="button" class="btn btn-primary" id="doneWhisperModalBtn">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Transcript Viewer Modal -->
+  <div id="transcriptModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="transcriptModalTitle">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="transcriptModalTitle">Transcript</h2>
+          <p class="card-sub mono" id="transcriptModalMeta"></p>
+        </div>
+        <button type="button" class="modal-close" id="closeTranscriptModalBtn" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="transcript-toolbar">
+          <button type="button" class="btn btn-secondary btn-sm" id="copyTranscriptBtn">Copy Text</button>
+          <a class="btn btn-ghost btn-sm" id="downloadTranscriptTxt" href="#" download>Download .txt</a>
+          <a class="btn btn-ghost btn-sm" id="downloadTranscriptJson" href="#" download>Download .json</a>
+        </div>
+        <div class="transcript-full-text" id="transcriptFullText"></div>
+        <div id="transcriptChunksWrap" class="transcript-chunks"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" id="doneTranscriptModalBtn">Close</button>
+      </div>
+    </div>
+  </div>
+
   <script>
-    window.__INITIAL_STATE__ = <%- JSON.stringify({ status, logs, recordings, llmConfig, llmPresets }).replace(/</g, '\\u003c') %>;
+    window.__INITIAL_STATE__ = <%- JSON.stringify({ status, logs, recordings, llmConfig, llmPresets, whisperState }).replace(/</g, '\\u003c') %>;
   </script>
   <script src="/public/js/app.js"></script>
 </body>

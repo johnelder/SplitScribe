@@ -5,11 +5,13 @@
     recordings: [],
     llmConfig: {},
     llmPresets: {},
+    whisperState: {},
   };
 
   const STORAGE_KEYS = {
     recorder: 'pieceRecorder.settings.v1',
     llm: 'pieceRecorder.llmConfig.v1',
+    whisper: 'pieceRecorder.whisperConfig.v1',
   };
 
   const DEFAULT_RECORDER_SETTINGS = {
@@ -97,12 +99,59 @@
   const clearLlmKeyBtn = document.getElementById('clearLlmKeyBtn');
   const llmTestResult = document.getElementById('llmTestResult');
 
+  // Whisper AI DOM Elements
+  const openWhisperModalBtn = document.getElementById('openWhisperModalBtn');
+  const openWhisperFromRecsBtn = document.getElementById('openWhisperFromRecsBtn');
+  const whisperNavDot = document.getElementById('whisperNavDot');
+  const whisperNavLabel = document.getElementById('whisperNavLabel');
+  const whisperQueueBanner = document.getElementById('whisperQueueBanner');
+
+  const whisperModal = document.getElementById('whisperModal');
+  const closeWhisperModalBtn = document.getElementById('closeWhisperModalBtn');
+  const doneWhisperModalBtn = document.getElementById('doneWhisperModalBtn');
+  const whisperSavedPill = document.getElementById('whisperSavedPill');
+  const whisperEnabledInput = document.getElementById('whisperEnabled');
+  const whisperAutoTranscribeInput = document.getElementById('whisperAutoTranscribe');
+  const whisperDownloadBox = document.getElementById('whisperDownloadBox');
+  const whisperDownloadTitle = document.getElementById('whisperDownloadTitle');
+  const whisperDownloadPct = document.getElementById('whisperDownloadPct');
+  const whisperDownloadBar = document.getElementById('whisperDownloadBar');
+  const whisperDownloadFile = document.getElementById('whisperDownloadFile');
+  const whisperModelsListEl = document.getElementById('whisperModelsList');
+  const whisperDtypeSelect = document.getElementById('whisperDtype');
+  const whisperDeviceSelect = document.getElementById('whisperDevice');
+  const whisperLanguageSelect = document.getElementById('whisperLanguage');
+  const whisperLangHint = document.getElementById('whisperLangHint');
+  const whisperTaskSelect = document.getElementById('whisperTask');
+  const whisperChunkLengthInput = document.getElementById('whisperChunkLength');
+  const whisperStrideLengthInput = document.getElementById('whisperStrideLength');
+  const whisperReturnTimestampsInput = document.getElementById('whisperReturnTimestamps');
+
+  // Transcript Modal Elements
+  const transcriptModal = document.getElementById('transcriptModal');
+  const closeTranscriptModalBtn = document.getElementById('closeTranscriptModalBtn');
+  const doneTranscriptModalBtn = document.getElementById('doneTranscriptModalBtn');
+  const transcriptModalTitle = document.getElementById('transcriptModalTitle');
+  const transcriptModalMeta = document.getElementById('transcriptModalMeta');
+  const copyTranscriptBtn = document.getElementById('copyTranscriptBtn');
+  const downloadTranscriptTxt = document.getElementById('downloadTranscriptTxt');
+  const downloadTranscriptJson = document.getElementById('downloadTranscriptJson');
+  const transcriptFullText = document.getElementById('transcriptFullText');
+  const transcriptChunksWrap = document.getElementById('transcriptChunksWrap');
+
   // Client state
   let currentStatus = initial.status || { state: 'idle' };
   let allLogs = Array.isArray(initial.logs) ? initial.logs.slice() : [];
   let recordings = Array.isArray(initial.recordings) ? initial.recordings.slice() : [];
   let serverLlmConfig = initial.llmConfig || {};
   const llmPresets = initial.llmPresets || {};
+  let whisperState = initial.whisperState || {
+    config: {},
+    models: [],
+    download: { active: false, status: 'idle' },
+    queue: { activeJob: null, pending: [], recentCompleted: [] },
+  };
+  let currentTranscriptText = '';
 
   // --- localStorage Helpers ---
   function readStorage(key) {
@@ -594,6 +643,8 @@
       MANUAL_SPLIT: 'MANUAL SPLIT',
       MARKER: 'MARKER',
       SETTINGS_UPDATED: 'SETTINGS',
+      WHISPER_QUEUED: 'WHISPER QUEUE',
+      WHISPER_TRANSCRIBED: 'TRANSCRIBED',
       SESSION_STOP: 'STOP',
       ERROR: 'ERROR',
     };
@@ -715,11 +766,32 @@
               ? 'Active capture'
               : 'Session timing log (JSON)';
 
+        const isTranscribing =
+          whisperState.queue?.activeJob?.filename === rec.filename;
+        const isQueued =
+          Array.isArray(whisperState.queue?.pending) &&
+          whisperState.queue.pending.some((j) => j.filename === rec.filename);
+
+        let whisperButtonsHtml = '';
+        if (isAudio && !rec.isActive) {
+          if (isTranscribing) {
+            whisperButtonsHtml = '<span class="ev-badge ev-WHISPER_QUEUED">TRANSCRIBING…</span>';
+          } else if (isQueued) {
+            whisperButtonsHtml = '<span class="ev-badge ev-WHISPER_QUEUED">QUEUED</span>';
+          } else if (rec.hasTranscript) {
+            whisperButtonsHtml = `
+              <button type="button" class="btn btn-secondary btn-sm" data-view-transcript="${escapeHtml(rec.filename)}">View Transcript</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-transcribe="${escapeHtml(rec.filename)}" title="Re-run Whisper with current settings">Re-transcribe</button>`;
+          } else {
+            whisperButtonsHtml = `<button type="button" class="btn btn-secondary btn-sm" data-transcribe="${escapeHtml(rec.filename)}">Transcribe</button>`;
+          }
+        }
+
         return `
           <div class="rec-item ${rec.isActive ? 'active' : ''}">
             <div class="rec-info">
               <span class="rec-name">${escapeHtml(rec.filename)}</span>
-              <span class="rec-sub">${escapeHtml(rec.sizeFormatted)} · ${escapeHtml(rec.durationFormatted)} · ${escapeHtml(formatTag)}</span>
+              <span class="rec-sub">${escapeHtml(rec.sizeFormatted)} · ${escapeHtml(rec.durationFormatted)} · ${escapeHtml(formatTag)}${rec.hasTranscript ? ' · ✓ Transcribed' : ''}</span>
             </div>
             <div class="rec-actions">
               ${
@@ -727,6 +799,7 @@
                   ? `<audio controls preload="none" src="${escapeHtml(rec.url)}"></audio>`
                   : ''
               }
+              ${whisperButtonsHtml}
               ${
                 !rec.isActive
                   ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(rec.url)}" download="${escapeHtml(rec.filename)}">Download</a>
@@ -874,6 +947,320 @@
     URL.revokeObjectURL(url);
   }
 
+  // --- Whisper AI Settings Modal, Downloader & Transcript Viewer ---
+  function formatSecondsClock(seconds) {
+    const safe = Math.max(0, Number(seconds) || 0);
+    const m = String(Math.floor(safe / 60)).padStart(2, '0');
+    const s = (safe % 60).toFixed(2).padStart(5, '0');
+    return `${m}:${s}`;
+  }
+
+  function openModal(el) {
+    el.classList.remove('hidden');
+  }
+
+  function closeModal(el) {
+    el.classList.add('hidden');
+  }
+
+  function getWhisperFormValues() {
+    return {
+      enabled: Boolean(whisperEnabledInput.checked),
+      autoTranscribe: Boolean(whisperAutoTranscribeInput.checked),
+      modelId: whisperState.config?.modelId || 'onnx-community/whisper-base.en',
+      dtype: whisperDtypeSelect.value,
+      device: whisperDeviceSelect.value,
+      language: whisperLanguageSelect.value,
+      task: whisperTaskSelect.value,
+      returnTimestamps: Boolean(whisperReturnTimestampsInput.checked),
+      chunkLengthS: Number(whisperChunkLengthInput.value) || 30,
+      strideLengthS: Number(whisperStrideLengthInput.value) || 5,
+    };
+  }
+
+  function applyWhisperFormFromConfig(cfg) {
+    if (!cfg) return;
+    whisperEnabledInput.checked = Boolean(cfg.enabled);
+    whisperAutoTranscribeInput.checked = Boolean(cfg.autoTranscribe);
+    if (cfg.dtype) whisperDtypeSelect.value = cfg.dtype;
+    if (cfg.device) whisperDeviceSelect.value = cfg.device;
+    if (cfg.language) whisperLanguageSelect.value = cfg.language;
+    if (cfg.task) whisperTaskSelect.value = cfg.task;
+    whisperReturnTimestampsInput.checked = cfg.returnTimestamps !== false;
+    if (cfg.chunkLengthS) whisperChunkLengthInput.value = String(cfg.chunkLengthS);
+    if (cfg.strideLengthS !== undefined) whisperStrideLengthInput.value = String(cfg.strideLengthS);
+    updateWhisperLanguageLock();
+  }
+
+  function updateWhisperLanguageLock() {
+    const selectedId = whisperState.config?.modelId || '';
+    const isEnOnly = selectedId.endsWith('.en');
+    whisperLanguageSelect.disabled = isEnOnly;
+    whisperTaskSelect.disabled = isEnOnly;
+    whisperLangHint.textContent = isEnOnly
+      ? 'English-only (.en) model selected — language & task locked to English transcribe'
+      : 'Auto-detect works on all multilingual Whisper models';
+  }
+
+  function updateWhisperNavUI() {
+    const cfg = whisperState.config || {};
+    const dl = whisperState.download || {};
+    const q = whisperState.queue || {};
+    const selectedModel = (whisperState.models || []).find((m) => m.id === cfg.modelId);
+    const shortName = selectedModel ? selectedModel.name : (cfg.modelId || 'Whisper');
+
+    whisperNavDot.className = 'whisper-dot';
+    if (dl.active) {
+      whisperNavDot.classList.add('busy');
+      whisperNavLabel.textContent = `Whisper · Downloading ${dl.overallPct || 0}%`;
+    } else if (q.activeJob) {
+      whisperNavDot.classList.add('busy');
+      whisperNavLabel.textContent = `Whisper · Transcribing…`;
+    } else if (cfg.enabled) {
+      whisperNavDot.classList.add('active');
+      whisperNavLabel.textContent = `Whisper · ${shortName}`;
+    } else {
+      whisperNavLabel.textContent = `Whisper AI`;
+    }
+  }
+
+  function renderWhisperDownloadBox() {
+    const dl = whisperState.download || {};
+    if (dl.active) {
+      whisperDownloadBox.classList.remove('hidden', 'error', 'ready');
+      whisperDownloadTitle.textContent = `Downloading ${dl.modelId}…`;
+      whisperDownloadPct.textContent = `${dl.overallPct || 0}%`;
+      whisperDownloadBar.style.width = `${dl.overallPct || 0}%`;
+      whisperDownloadFile.textContent = dl.file ? `File: ${dl.file} (${dl.progress || 0}%)` : '';
+    } else if (dl.status === 'error' && dl.error) {
+      whisperDownloadBox.classList.remove('hidden', 'ready');
+      whisperDownloadBox.classList.add('error');
+      whisperDownloadTitle.textContent = `Download failed (${dl.modelId || ''})`;
+      whisperDownloadPct.textContent = 'Error';
+      whisperDownloadBar.style.width = '0%';
+      whisperDownloadFile.textContent = dl.error;
+    } else if (dl.status === 'ready' && dl.modelId) {
+      whisperDownloadBox.classList.remove('hidden', 'error');
+      whisperDownloadBox.classList.add('ready');
+      whisperDownloadTitle.textContent = `Model ready: ${dl.modelId}`;
+      whisperDownloadPct.textContent = '100%';
+      whisperDownloadBar.style.width = '100%';
+      whisperDownloadFile.textContent = 'Cached locally in models/whisper/';
+    } else {
+      whisperDownloadBox.classList.add('hidden');
+    }
+  }
+
+  function renderWhisperQueueBanner() {
+    const q = whisperState.queue || {};
+    const pendingCount = Array.isArray(q.pending) ? q.pending.length : 0;
+    if (!q.activeJob && pendingCount === 0) {
+      whisperQueueBanner.classList.add('hidden');
+      whisperQueueBanner.innerHTML = '';
+      return;
+    }
+    whisperQueueBanner.classList.remove('hidden');
+    const activeText = q.activeJob
+      ? `<strong>Transcribing:</strong> <span class="mono">${escapeHtml(q.activeJob.filename)}</span> (${escapeHtml(q.activeJob.modelId)})`
+      : 'Preparing next Whisper job…';
+    const queueText = pendingCount > 0 ? `<span>· ${pendingCount} piece(s) queued</span>` : '';
+    whisperQueueBanner.innerHTML = `<span class="pulse-dot"></span> ${activeText} ${queueText}`;
+  }
+
+  function renderWhisperModels() {
+    const models = whisperState.models || [];
+    const selectedId = whisperState.config?.modelId;
+    const dl = whisperState.download || {};
+
+    whisperModelsListEl.innerHTML = models
+      .map((m) => {
+        const isSelected = m.id === selectedId;
+        const isDownloadingThis = dl.active && dl.modelId === m.id;
+        return `
+          <div class="model-row ${isSelected ? 'selected' : ''}">
+            <label class="model-row-left">
+              <input type="radio" name="whisperModelRadio" value="${escapeHtml(m.id)}" ${isSelected ? 'checked' : ''} />
+              <div>
+                <div class="model-title-line">
+                  <span>${escapeHtml(m.name)}</span>
+                  ${m.recommended ? '<span class="model-tag recommended">Recommended</span>' : ''}
+                  ${m.downloaded ? `<span class="model-tag downloaded">✓ Downloaded (${escapeHtml(m.diskSizeFormatted)})</span>` : `<span class="model-tag">${escapeHtml(m.approxSize)}</span>`}
+                </div>
+                <div class="model-desc">${escapeHtml(m.description)}</div>
+                <div class="model-meta">
+                  <span>Speed: ${escapeHtml(m.speed)}</span>
+                  <span>·</span>
+                  <span>Accuracy: ${escapeHtml(m.accuracy)}</span>
+                  <span>·</span>
+                  <span>${escapeHtml(m.id)}</span>
+                </div>
+              </div>
+            </label>
+            <div class="model-row-actions">
+              <button
+                type="button"
+                class="btn ${m.downloaded ? 'btn-ghost' : 'btn-primary'} btn-sm"
+                data-download-model="${escapeHtml(m.id)}"
+                ${dl.active ? 'disabled' : ''}
+              >
+                ${isDownloadingThis ? `Downloading ${dl.overallPct || 0}%` : m.downloaded ? 'Verify / Update' : 'Download'}
+              </button>
+              ${
+                m.downloaded
+                  ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-delete-model="${escapeHtml(m.id)}" ${dl.active ? 'disabled' : ''}>Delete</button>`
+                  : ''
+              }
+            </div>
+          </div>`;
+      })
+      .join('');
+  }
+
+  function renderWhisperUI() {
+    updateWhisperNavUI();
+    updateWhisperLanguageLock();
+    renderWhisperDownloadBox();
+    renderWhisperModels();
+    renderWhisperQueueBanner();
+    renderRecordings(recordings);
+  }
+
+  let whisperSyncTimer = null;
+  function saveWhisperSettings({ immediate = false } = {}) {
+    const vals = getWhisperFormValues();
+    whisperState.config = { ...whisperState.config, ...vals };
+    writeStorage(STORAGE_KEYS.whisper, vals);
+    renderWhisperUI();
+
+    const syncToServer = async () => {
+      try {
+        const data = await apiRequest('/api/whisper/config', {
+          method: 'POST',
+          body: JSON.stringify(vals),
+        });
+        whisperState = data.state;
+        flashSavedPill(whisperSavedPill, 'Saved');
+        renderWhisperUI();
+      } catch (err) {
+        showAlert(`Failed to save Whisper config: ${err.message}`);
+      }
+    };
+
+    clearTimeout(whisperSyncTimer);
+    if (immediate) {
+      syncToServer();
+    } else {
+      whisperSyncTimer = setTimeout(syncToServer, 200);
+    }
+  }
+
+  function loadWhisperSettingsLocal() {
+    const saved = readStorage(STORAGE_KEYS.whisper);
+    if (saved) {
+      if (saved.modelId === 'onnx-community/whisper-medium.en') {
+        saved.modelId = 'Xenova/whisper-medium.en';
+      } else if (saved.modelId === 'onnx-community/whisper-medium') {
+        saved.modelId = 'Xenova/whisper-medium';
+      }
+      whisperState.config = { ...whisperState.config, ...saved };
+      applyWhisperFormFromConfig(whisperState.config);
+      // Sync localStorage preferences to server so backend auto-transcribe uses the same settings
+      apiRequest('/api/whisper/config', {
+        method: 'POST',
+        body: JSON.stringify(whisperState.config),
+      })
+        .then((data) => {
+          whisperState = data.state;
+          renderWhisperUI();
+        })
+        .catch(() => {});
+    } else {
+      applyWhisperFormFromConfig(whisperState.config);
+    }
+    renderWhisperUI();
+  }
+
+  async function startModelDownload(modelId) {
+    try {
+      const vals = getWhisperFormValues();
+      await apiRequest('/api/whisper/models/download', {
+        method: 'POST',
+        body: JSON.stringify({
+          modelId,
+          dtype: vals.dtype,
+          device: vals.device,
+        }),
+      });
+    } catch (err) {
+      showAlert(`Could not start download: ${err.message}`);
+    }
+  }
+
+  async function removeDownloadedModel(modelId) {
+    if (!confirm(`Delete downloaded Whisper model "${modelId}" from disk?`)) return;
+    try {
+      const [owner, repo] = modelId.split('/');
+      const data = await apiRequest(
+        `/api/whisper/models/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+        { method: 'DELETE' }
+      );
+      whisperState.models = data.models;
+      renderWhisperUI();
+    } catch (err) {
+      showAlert(`Could not delete model: ${err.message}`);
+    }
+  }
+
+  async function requestTranscription(filename) {
+    try {
+      await apiRequest('/api/whisper/transcribe', {
+        method: 'POST',
+        body: JSON.stringify({ filename }),
+      });
+    } catch (err) {
+      showAlert(`Could not queue transcription: ${err.message}`);
+    }
+  }
+
+  async function openTranscriptViewer(filename) {
+    try {
+      const data = await apiRequest(`/api/whisper/transcript/${encodeURIComponent(filename)}`);
+      const t = data.transcript;
+      const base = filename.replace(/\.wav$/i, '');
+      currentTranscriptText = t.text || '';
+
+      transcriptModalTitle.textContent = `Transcript — ${filename}`;
+      transcriptModalMeta.textContent =
+        `Model: ${t.modelId} (${t.dtype}, ${t.device}) · Audio: ${formatDurationMs(t.audioDurationMs)} · Processed in ${(t.processingMs / 1000).toFixed(1)}s`;
+      downloadTranscriptTxt.href = `/recordings/${encodeURIComponent(`${base}.transcript.txt`)}`;
+      downloadTranscriptTxt.download = `${base}.transcript.txt`;
+      downloadTranscriptJson.href = `/recordings/${encodeURIComponent(`${base}.transcript.json`)}`;
+      downloadTranscriptJson.download = `${base}.transcript.json`;
+
+      transcriptFullText.textContent = t.text || '(No speech detected in this segment.)';
+
+      if (Array.isArray(t.chunks) && t.chunks.length > 0) {
+        transcriptChunksWrap.innerHTML = t.chunks
+          .map((c) => {
+            const start = Array.isArray(c.timestamp) ? formatSecondsClock(c.timestamp[0]) : '00:00.00';
+            const end = Array.isArray(c.timestamp) && c.timestamp[1] != null ? formatSecondsClock(c.timestamp[1]) : '…';
+            return `
+              <div class="transcript-chunk-row">
+                <span class="transcript-chunk-time">[${start} → ${end}]</span>
+                <span>${escapeHtml(c.text || '')}</span>
+              </div>`;
+          })
+          .join('');
+      } else {
+        transcriptChunksWrap.innerHTML = '';
+      }
+
+      openModal(transcriptModal);
+    } catch (err) {
+      showAlert(err.message);
+    }
+  }
+
   // --- Event Listeners ---
   refreshDevicesBtn.addEventListener('click', refreshDevices);
   resetSettingsBtn.addEventListener('click', resetRecorderSettings);
@@ -981,6 +1368,18 @@
   });
 
   recordingsListEl.addEventListener('click', async (ev) => {
+    const viewBtn = ev.target.closest('[data-view-transcript]');
+    if (viewBtn) {
+      openTranscriptViewer(viewBtn.getAttribute('data-view-transcript'));
+      return;
+    }
+
+    const transcribeBtn = ev.target.closest('[data-transcribe]');
+    if (transcribeBtn) {
+      requestTranscription(transcribeBtn.getAttribute('data-transcribe'));
+      return;
+    }
+
     const btn = ev.target.closest('[data-delete]');
     if (!btn) return;
     const filename = btn.getAttribute('data-delete');
@@ -994,6 +1393,70 @@
       showAlert(err.message);
     }
   });
+
+  // Whisper Modal & Transcript Modal Listeners
+  openWhisperModalBtn.addEventListener('click', () => openModal(whisperModal));
+  openWhisperFromRecsBtn.addEventListener('click', () => openModal(whisperModal));
+  closeWhisperModalBtn.addEventListener('click', () => closeModal(whisperModal));
+  doneWhisperModalBtn.addEventListener('click', () => closeModal(whisperModal));
+  whisperModal.addEventListener('click', (ev) => {
+    if (ev.target === whisperModal) closeModal(whisperModal);
+  });
+
+  closeTranscriptModalBtn.addEventListener('click', () => closeModal(transcriptModal));
+  doneTranscriptModalBtn.addEventListener('click', () => closeModal(transcriptModal));
+  transcriptModal.addEventListener('click', (ev) => {
+    if (ev.target === transcriptModal) closeModal(transcriptModal);
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      closeModal(whisperModal);
+      closeModal(transcriptModal);
+    }
+  });
+
+  copyTranscriptBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(currentTranscriptText);
+      const prev = copyTranscriptBtn.textContent;
+      copyTranscriptBtn.textContent = 'Copied!';
+      setTimeout(() => {
+        copyTranscriptBtn.textContent = prev;
+      }, 1500);
+    } catch (_e) {
+      showAlert('Could not copy transcript to clipboard.');
+    }
+  });
+
+  whisperModelsListEl.addEventListener('change', (ev) => {
+    if (ev.target && ev.target.name === 'whisperModelRadio') {
+      whisperState.config.modelId = ev.target.value;
+      saveWhisperSettings({ immediate: true });
+    }
+  });
+
+  whisperModelsListEl.addEventListener('click', (ev) => {
+    const dlBtn = ev.target.closest('[data-download-model]');
+    if (dlBtn) {
+      startModelDownload(dlBtn.getAttribute('data-download-model'));
+      return;
+    }
+    const delBtn = ev.target.closest('[data-delete-model]');
+    if (delBtn) {
+      removeDownloadedModel(delBtn.getAttribute('data-delete-model'));
+    }
+  });
+
+  whisperEnabledInput.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  whisperAutoTranscribeInput.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  whisperDtypeSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  whisperDeviceSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  whisperLanguageSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  whisperTaskSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  whisperReturnTimestampsInput.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  whisperChunkLengthInput.addEventListener('change', () => saveWhisperSettings());
+  whisperStrideLengthInput.addEventListener('change', () => saveWhisperSettings());
 
   // --- Server-Sent Events (SSE) ---
   function connectSSE() {
@@ -1012,6 +1475,13 @@
     es.addEventListener('init', (ev) => {
       const payload = JSON.parse(ev.data);
       allLogs = payload.logs || [];
+      if (payload.whisper) {
+        whisperState = {
+          ...payload.whisper,
+          config: { ...payload.whisper.config, ...(readStorage(STORAGE_KEYS.whisper) || {}) },
+        };
+        renderWhisperUI();
+      }
       updateStatusUI(payload.status);
       renderLogs();
       renderRecordings(payload.recordings || []);
@@ -1058,11 +1528,37 @@
     es.addEventListener('recordingsChanged', (ev) => {
       renderRecordings(JSON.parse(ev.data));
     });
+
+    es.addEventListener('whisperConfig', (ev) => {
+      whisperState.config = JSON.parse(ev.data);
+      applyWhisperFormFromConfig(whisperState.config);
+      renderWhisperUI();
+    });
+
+    es.addEventListener('whisperModels', (ev) => {
+      whisperState.models = JSON.parse(ev.data);
+      renderWhisperUI();
+    });
+
+    es.addEventListener('whisperDownload', (ev) => {
+      whisperState.download = JSON.parse(ev.data);
+      renderWhisperUI();
+    });
+
+    es.addEventListener('whisperQueue', (ev) => {
+      whisperState.queue = JSON.parse(ev.data);
+      renderWhisperUI();
+    });
+
+    es.addEventListener('whisperTranscript', () => {
+      renderWhisperUI();
+    });
   }
 
   // Initial render — restore saved settings from localStorage first
   loadRecorderSettings();
   loadLlmSettingsLocal();
+  loadWhisperSettingsLocal();
   updateStatusUI(currentStatus);
   renderLogs();
   renderRecordings(recordings);
