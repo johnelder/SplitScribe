@@ -81,7 +81,10 @@ class AudioRecorder extends EventEmitter {
     this.stopping = false;
 
     this.sessionId = null;
+    this.sessionName = null;
     this.sessionStartTime = null;
+    this.sessionElapsedOffsetMs = 0;
+    this.priorEvents = [];
     this.device = null;
 
     this.config = {
@@ -112,7 +115,9 @@ class AudioRecorder extends EventEmitter {
 
   getStatus() {
     const now = Date.now();
-    const sessionElapsedMs = this.sessionStartTime ? now - this.sessionStartTime : 0;
+    const sessionElapsedMs = this.sessionStartTime
+      ? this.sessionElapsedOffsetMs + (now - this.sessionStartTime)
+      : 0;
     const currentFileBytes = this.currentWriter ? this.currentWriter.bytesWritten : 0;
     const currentFileDurationMs = this.currentWriter ? this.currentWriter.durationMs : 0;
     const waitAfterLimitMs =
@@ -123,6 +128,7 @@ class AudioRecorder extends EventEmitter {
     return {
       state: this.state,
       sessionId: this.sessionId,
+      sessionName: this.sessionName,
       device: this.device,
       config: { ...this.config },
       partNumber: this.partNumber,
@@ -163,7 +169,9 @@ class AudioRecorder extends EventEmitter {
 
   _addLog(type, message, details = {}) {
     const now = new Date();
-    const sessionElapsedMs = this.sessionStartTime ? now.getTime() - this.sessionStartTime : 0;
+    const sessionElapsedMs = this.sessionStartTime
+      ? this.sessionElapsedOffsetMs + (now.getTime() - this.sessionStartTime)
+      : 0;
     const entry = {
       id: ++this.logCounter,
       sessionId: this.sessionId,
@@ -204,6 +212,12 @@ class AudioRecorder extends EventEmitter {
   start({
     deviceId,
     deviceName,
+    sessionId = null,
+    sessionName = null,
+    startPartNumber = 0,
+    priorParts = [],
+    priorEvents = [],
+    priorDurationMs = 0,
     maxFileSizeMb = 20,
     quietThresholdDb = -40,
     quietDurationMs = 400,
@@ -253,11 +267,15 @@ class AudioRecorder extends EventEmitter {
     };
 
     const startDate = new Date();
-    this.sessionId = makeSessionId(startDate);
+    const safeSessionId = sessionId ? String(sessionId).replace(/[^0-9A-Za-z_-]/g, '') : '';
+    this.sessionId = safeSessionId || makeSessionId(startDate);
+    this.sessionName = sessionName || this.sessionId;
     this.sessionStartTime = startDate.getTime();
-    this.partNumber = 0;
+    this.sessionElapsedOffsetMs = Math.max(0, Number(priorDurationMs) || 0);
+    this.partNumber = Math.max(0, Number(startPartNumber) || 0);
     this.splitCount = 0;
-    this.completedParts = [];
+    this.completedParts = Array.isArray(priorParts) ? priorParts.slice() : [];
+    this.priorEvents = Array.isArray(priorEvents) ? priorEvents.slice() : [];
     this.pendingBuffer = Buffer.alloc(0);
     this.quietAccumulatedMs = 0;
     this.thresholdReachedAt = null;
@@ -269,11 +287,14 @@ class AudioRecorder extends EventEmitter {
     const writer = this._openNextPart();
     this.state = 'recording';
 
+    const resumed = this.partNumber > 1;
     this._addLog(
       'SESSION_START',
-      `Started recording from "${this.device.name}" into ${writer.filename}`,
+      `${resumed ? 'Resumed' : 'Started'} recording "${this.sessionName}" from "${this.device.name}" into ${writer.filename}`,
       {
         sessionId: this.sessionId,
+        sessionName: this.sessionName,
+        resumed,
         deviceName: this.device.name,
         filename: writer.filename,
         partNumber: this.partNumber,
@@ -634,7 +655,11 @@ class AudioRecorder extends EventEmitter {
 
     // Save timing log JSON alongside the recordings if any audio was recorded
     if (endedSessionId && this.completedParts.length > 0) {
-      const sessionLogs = this.logs.filter((l) => l.sessionId === endedSessionId);
+      const newSessionLogs = this.logs.filter((l) => l.sessionId === endedSessionId);
+      const mergedEvents =
+        this.priorEvents.length > 0
+          ? [...this.priorEvents, ...newSessionLogs]
+          : newSessionLogs;
       const logFilePath = path.join(this.recordingsDir, `rec_${endedSessionId}_timing_log.json`);
       try {
         fs.writeFileSync(
@@ -642,6 +667,7 @@ class AudioRecorder extends EventEmitter {
           JSON.stringify(
             {
               sessionId: endedSessionId,
+              sessionName: this.sessionName || endedSessionId,
               device: this.device,
               config: this.config,
               parts: this.completedParts.map((p) => ({
@@ -651,7 +677,7 @@ class AudioRecorder extends EventEmitter {
                 durationMs: p.durationMs,
                 durationFormatted: formatDurationMs(p.durationMs),
               })),
-              events: sessionLogs,
+              events: mergedEvents,
             },
             null,
             2
@@ -667,6 +693,8 @@ class AudioRecorder extends EventEmitter {
     this.stopping = false;
     this.state = 'idle';
     this.sessionStartTime = null;
+    this.sessionElapsedOffsetMs = 0;
+    this.priorEvents = [];
     this.quietAccumulatedMs = 0;
     this.thresholdReachedAt = null;
     this.lastRmsDb = -96;
@@ -687,4 +715,5 @@ module.exports = {
   formatDurationMs,
   formatBytes,
   formatWallTime,
+  makeSessionId,
 };

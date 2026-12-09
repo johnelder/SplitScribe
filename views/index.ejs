@@ -30,6 +30,30 @@
 
     <div id="alertBanner" class="alert-banner hidden" role="alert"></div>
 
+    <!-- Session Management Bar -->
+    <section class="session-bar" aria-label="Session Management">
+      <div class="session-bar-left">
+        <span class="session-kicker">SESSION</span>
+        <select id="sessionSelect" class="input session-select" aria-label="Active or Loaded Session">
+          <% if (!sessions || sessions.length === 0) { %>
+            <option value="">No sessions yet — click New Session</option>
+          <% } else { %>
+            <% sessions.forEach(function(s) { %>
+              <option value="<%= s.sessionId %>">
+                <%= s.name %><%= s.isActive ? ' (LIVE)' : '' %> — <%= s.partCount %> part<%= s.partCount === 1 ? '' : 's' %>
+              </option>
+            <% }); %>
+          <% } %>
+        </select>
+        <span class="session-meta-hint" id="sessionMetaHint"></span>
+      </div>
+      <div class="session-bar-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="newSessionBtn">+ New Session</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="renameSessionBtn">✎ Rename</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="browseSessionsBtn">Browse Past Sessions</button>
+      </div>
+    </section>
+
     <main class="grid-main">
       <!-- Left Column: Device Selection & Controls -->
       <section class="card control-card">
@@ -241,12 +265,12 @@
       </div>
     </section>
 
-    <!-- Recorded Segments Section -->
+    <!-- Recorded Segments & Running Transcript Section (2 Tabs) -->
     <section class="card recordings-card">
       <div class="card-header">
         <div>
-          <h2>4. Saved Recording Segments</h2>
-          <p class="card-sub">Files saved in <code>recordings/</code> — closed segments are immediately playable, downloadable, and ready for Whisper AI transcription.</p>
+          <h2>4. Saved Recording Segments &amp; Running Transcript</h2>
+          <p class="card-sub">Switch between individual <code>.wav</code> pieces and the continuous session transcript with all split and manual time markers inline.</p>
         </div>
         <div class="header-actions">
           <button type="button" class="btn btn-ghost btn-sm" id="openWhisperFromRecsBtn">⚙ Whisper Settings</button>
@@ -254,12 +278,82 @@
         </div>
       </div>
 
+      <div class="tabs-bar" role="tablist" aria-label="Recordings and Running Transcript">
+        <button type="button" class="tab-btn active" id="tabBtnRecordings" role="tab" aria-selected="true" data-tab="recordings">
+          Recordings <span class="tab-badge" id="tabCountRecordings"><%= recordings.length %></span>
+        </button>
+        <button type="button" class="tab-btn" id="tabBtnTranscript" role="tab" aria-selected="false" data-tab="transcript">
+          Running Transcript <span class="tab-badge" id="tabCountTranscript">0</span>
+        </button>
+      </div>
+
       <div id="whisperQueueBanner" class="whisper-queue-banner hidden"></div>
 
-      <div id="recordingsList" class="recordings-list">
-        <% if (recordings.length === 0) { %>
-          <div class="empty-state">No recordings saved yet.</div>
-        <% } %>
+      <!-- Tab 1: Individual Recordings -->
+      <div id="tabPanelRecordings" class="tab-panel" role="tabpanel">
+        <div class="recordings-filter-bar">
+          <label class="toggle-chip">
+            <input type="checkbox" id="recordingsSessionOnly" checked />
+            <span>Loaded session only (<span id="recordingsSessionLabel">All</span>)</span>
+          </label>
+        </div>
+        <div id="recordingsList" class="recordings-list">
+          <% if (recordings.length === 0) { %>
+            <div class="empty-state">No recordings saved yet.</div>
+          <% } %>
+        </div>
+      </div>
+
+      <!-- Tab 2: Running Transcript with Marked Times -->
+      <div id="tabPanelTranscript" class="tab-panel hidden" role="tabpanel">
+        <div class="rt-toolbar">
+          <div class="rt-session-group">
+            <label for="rtSessionSelect" class="rt-label">Session:</label>
+            <select id="rtSessionSelect" class="input rt-select">
+              <% if (!sessions || sessions.length === 0) { %>
+                <option value="">No sessions yet</option>
+              <% } else { %>
+                <% sessions.forEach(function(s) { %>
+                  <option value="<%= s.sessionId %>">
+                    <%= s.name %><%= s.isActive ? ' (LIVE)' : '' %> — <%= s.transcribedCount %>/<%= s.partCount %> transcribed
+                  </option>
+                <% }); %>
+              <% } %>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="rtTranscribeMissingBtn" disabled>
+              Transcribe Missing Parts
+            </button>
+          </div>
+          <div class="rt-export-group">
+            <button type="button" class="btn btn-secondary btn-sm" id="rtCopyBtn">Copy Text</button>
+            <a class="btn btn-ghost btn-sm" id="rtDownloadTxtBtn" href="#">Download .txt</a>
+            <a class="btn btn-ghost btn-sm" id="rtDownloadJsonBtn" href="#">Download .json</a>
+          </div>
+        </div>
+
+        <div class="rt-filters">
+          <label class="toggle-chip">
+            <input type="checkbox" id="rtShowMarkers" checked />
+            <span>Manual Markers</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="rtShowSplits" checked />
+            <span>Quiet / Manual Splits</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="rtShowLimits" />
+            <span>20 MB Limit Marks</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="rtShowGaps" checked />
+            <span>Untranscribed Parts</span>
+          </label>
+        </div>
+
+        <div id="rtSummaryStrip" class="rt-summary hidden"></div>
+        <div id="runningTranscriptBody" class="rt-stream">
+          <div class="empty-state">Select a session to view its running transcript and marked times.</div>
+        </div>
       </div>
     </section>
 
@@ -347,6 +441,52 @@
     </section>
   </div>
 
+  <!-- Create / Rename Session Modal -->
+  <div id="sessionEditModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sessionEditModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="sessionEditModalTitle">New Recording Session</h2>
+        <button type="button" class="modal-close" id="closeSessionEditModalBtn" aria-label="Close">✕</button>
+      </div>
+      <form id="sessionEditForm">
+        <div class="modal-body">
+          <div class="field">
+            <label for="sessionNameInput">Session Name</label>
+            <input type="text" id="sessionNameInput" class="input" maxlength="120" required placeholder="e.g. Client Call — Dec 9, Podcast Ep 12..." />
+          </div>
+          <div class="field">
+            <label for="sessionNotesInput">Notes (Optional)</label>
+            <textarea id="sessionNotesInput" class="input textarea" rows="3" maxlength="500" placeholder="Optional context, participants, or topic notes..."></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" id="cancelSessionEditBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="submitSessionEditBtn">Create &amp; Load Session</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Browse Past Sessions Modal -->
+  <div id="sessionsBrowserModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sessionsBrowserTitle">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="sessionsBrowserTitle">Past &amp; Active Sessions</h2>
+          <p class="card-sub">Load any past session to view its timing log, recordings, and running transcript, or continue recording new parts into it.</p>
+        </div>
+        <button type="button" class="modal-close" id="closeSessionsBrowserBtn" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="sessionsBrowserList" class="sessions-browser-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary btn-sm" id="browserNewSessionBtn">+ New Session</button>
+        <button type="button" class="btn btn-ghost" id="doneSessionsBrowserBtn">Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Whisper AI Settings Modal -->
   <div id="whisperModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="whisperModalTitle">
     <div class="modal-dialog modal-lg">
@@ -405,15 +545,16 @@
                 <option value="q8" <%= whisperState.config.dtype === 'q8' ? 'selected' : '' %>>q8 — 8-bit Quantized (Recommended)</option>
                 <option value="q4" <%= whisperState.config.dtype === 'q4' ? 'selected' : '' %>>q4 — 4-bit Compact (Smallest RAM)</option>
                 <option value="fp32" <%= whisperState.config.dtype === 'fp32' ? 'selected' : '' %>>fp32 — Full Precision (Largest)</option>
-                <option value="fp16" <%= whisperState.config.dtype === 'fp16' ? 'selected' : '' %>>fp16 — Half Precision</option>
+                <option value="fp16" <%= whisperState.config.dtype === 'fp16' ? 'selected' : '' %>>fp16 — Half Precision (Some ONNX exports unsupported in ORT 1.30)</option>
               </select>
             </div>
 
             <div class="field">
               <label for="whisperDevice">Compute Device</label>
               <select id="whisperDevice" class="input">
-                <option value="cpu" <%= whisperState.config.device === 'cpu' ? 'selected' : '' %>>CPU (Most reliable)</option>
-                <option value="dml" <%= whisperState.config.device === 'dml' ? 'selected' : '' %>>DirectML GPU (Windows GPU)</option>
+                <option value="cpu" <%= whisperState.config.device === 'cpu' ? 'selected' : '' %>>CPU (Stable for all models &amp; precisions)</option>
+                <option value="webgpu" <%= whisperState.config.device === 'webgpu' ? 'selected' : '' %>>WebGPU GPU (Recommended for NVIDIA RTX — works with q8/q4/fp32)</option>
+                <option value="dml" <%= whisperState.config.device === 'dml' ? 'selected' : '' %>>DirectML GPU (Experimental — auto-falls back to CPU)</option>
               </select>
             </div>
 
@@ -488,7 +629,7 @@
   </div>
 
   <script>
-    window.__INITIAL_STATE__ = <%- JSON.stringify({ status, logs, recordings, llmConfig, llmPresets, whisperState }).replace(/</g, '\\u003c') %>;
+    window.__INITIAL_STATE__ = <%- JSON.stringify({ status, logs, recordings, sessions, llmConfig, llmPresets, whisperState }).replace(/</g, '\\u003c') %>;
   </script>
   <script src="/public/js/app.js"></script>
 </body>

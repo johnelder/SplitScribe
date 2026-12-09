@@ -105,7 +105,7 @@ const LANGUAGES = [
 ];
 
 const VALID_DTYPES = ['q8', 'q4', 'fp32', 'fp16'];
-const VALID_DEVICES = ['cpu', 'dml'];
+const VALID_DEVICES = ['cpu', 'webgpu', 'dml'];
 const VALID_TASKS = ['transcribe', 'translate'];
 
 function getDefaultWhisperConfig() {
@@ -249,16 +249,43 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+const DTYPE_FILES_CHECK = {
+  q8: ['encoder_model_quantized.onnx', 'decoder_model_merged_quantized.onnx'],
+  q4: ['encoder_model_q4.onnx', 'decoder_model_merged_q4.onnx'],
+  fp32: ['encoder_model.onnx', 'decoder_model_merged.onnx'],
+  fp16: ['encoder_model_fp16.onnx', 'decoder_model_merged_fp16.onnx'],
+};
+
+function getDownloadedDtypes(modelDir) {
+  const onnxDir = path.join(modelDir, 'onnx');
+  if (!fs.existsSync(onnxDir)) return [];
+  const found = [];
+  for (const [dtype, [enc, dec]] of Object.entries(DTYPE_FILES_CHECK)) {
+    const encPath = path.join(onnxDir, enc);
+    const decPath = path.join(onnxDir, dec);
+    if (
+      fs.existsSync(encPath) &&
+      fs.existsSync(decPath) &&
+      fs.statSync(encPath).size > 0 &&
+      fs.statSync(decPath).size > 0
+    ) {
+      found.push(dtype);
+    }
+  }
+  return found;
+}
+
 function listModelsWithStatus() {
   fs.mkdirSync(MODELS_DIR, { recursive: true });
   return WHISPER_MODELS.map((m) => {
     const dir = getModelDir(m.id);
     const stats = getDirStats(dir);
-    // Whisper ONNX models need at least encoder + decoder onnx files (2+)
-    const downloaded = stats.onnxCount >= 2;
+    const downloadedDtypes = getDownloadedDtypes(dir);
+    const downloaded = downloadedDtypes.length > 0 || stats.onnxCount >= 2;
     return {
       ...m,
       downloaded,
+      downloadedDtypes,
       onnxCount: stats.onnxCount,
       fileCount: stats.fileCount,
       diskBytes: stats.bytes,

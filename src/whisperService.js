@@ -2,7 +2,7 @@ const EventEmitter = require('events');
 const fs = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
-const { Worker } = require('worker_threads');
+const { fork } = require('child_process');
 const {
   MODELS_DIR,
   LANGUAGES,
@@ -198,44 +198,44 @@ class WhisperService extends EventEmitter {
     }
   }
 
+  _killWorker() {
+    this._clearIdleUnloadTimer();
+    if (this.worker) {
+      try {
+        this.worker.kill();
+      } catch (_e) {
+        // ignore
+      }
+      this.worker = null;
+    }
+  }
+
   _scheduleIdleUnload() {
     this._clearIdleUnloadTimer();
     if (!this.worker || this.activeJob || this.queue.length > 0) return;
 
-    // Terminate idle worker after inactivity so ONNX Runtime frees all native RAM
+    // Terminate idle child process after inactivity so ONNX Runtime frees all native RAM
     this.idleUnloadTimer = setTimeout(() => {
       if (!this.activeJob && this.queue.length === 0 && this.worker) {
-        this.worker.terminate().catch(() => {});
-        this.worker = null;
+        this._killWorker();
       }
     }, WORKER_IDLE_UNLOAD_MS);
   }
 
   _ensureWorker() {
     this._clearIdleUnloadTimer();
-    if (this.worker) return this.worker;
+    if (this.worker && this.worker.connected) return this.worker;
 
     fs.mkdirSync(MODELS_DIR, { recursive: true });
-    this.worker = new Worker(path.join(__dirname, 'whisperWorker.js'), {
-      workerData: { modelsDir: MODELS_DIR },
+    // Run Whisper in a separate OS process (fork) so native ONNX/DirectML crashes
+    // can NEVER bring down the main Express server or active recordings.
+    const child = fork(path.join(__dirname, 'whisperWorker.js'), [], {
+      env: { ...process.env, WHISPER_MODELS_DIR: MODELS_DIR },
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      windowsHide: true,
     });
 
-    this.worker.on('message', (msg) => {
-      if (msg && msg.type === 'downloadProgress') {
-        const p = msg.progress;
-        this.downloadState = {
-          active: true,
-          modelId: p.modelId,
-          file: p.file,
-          progress: p.progress,
-          overallPct: p.overallPct,
-          status: 'downloading',
-          error: null,
-        };
-        this.emit('download', { ...this.downloadState });
-        return;
-      }
-
+    child.on('message', (msg) => {
       if (msg && msg.id && this.pendingRpc.has(msg.id)) {
         const { resolve, reject } = this.pendingRpc.get(msg.id);
         this.pendingRpc.delete(msg.id);
@@ -247,22 +247,28 @@ class WhisperService extends EventEmitter {
       }
     });
 
-    this.worker.on('error', (err) => {
+    child.on('error', (err) => {
       for (const { reject } of this.pendingRpc.values()) {
         reject(err);
       }
       this.pendingRpc.clear();
-      this.worker = null;
+      if (this.worker === child) this.worker = null;
     });
 
-    this.worker.on('exit', () => {
+    child.on('exit', (code, signal) => {
+      const exitErr = new Error(
+        `Whisper worker crashed (code=${code ?? 'null'}, signal=${signal ?? 'null'})`
+      );
+      exitErr.nativeCrash = true;
+      exitErr.exitCode = code;
       for (const { reject } of this.pendingRpc.values()) {
-        reject(new Error('Whisper worker exited unexpectedly.'));
+        reject(exitErr);
       }
       this.pendingRpc.clear();
-      this.worker = null;
+      if (this.worker === child) this.worker = null;
     });
 
+    this.worker = child;
     return this.worker;
   }
 
@@ -271,7 +277,7 @@ class WhisperService extends EventEmitter {
     const id = ++this.msgCounter;
     return new Promise((resolve, reject) => {
       this.pendingRpc.set(id, { resolve, reject });
-      worker.postMessage({ id, type, payload });
+      worker.send({ id, type, payload });
     });
   }
 
@@ -412,9 +418,7 @@ class WhisperService extends EventEmitter {
       throw new Error('Cannot delete the model currently transcribing audio.');
     }
     if (this.worker) {
-      this._clearIdleUnloadTimer();
-      await this.worker.terminate().catch(() => {});
-      this.worker = null;
+      this._killWorker();
     }
     const models = deleteDownloadedModel(modelId);
     this.emit('models', models);
@@ -495,17 +499,41 @@ class WhisperService extends EventEmitter {
           await this.downloadModel(job.config.modelId, { dtype: job.config.dtype });
         }
 
-        const result = await this._callWorker('transcribe', {
-          filePath: job.filePath,
-          filename: job.filename,
-          config: job.config,
-        });
+        let result;
+        let usedDevice = job.config.device;
+        try {
+          result = await this._callWorker('transcribe', {
+            filePath: job.filePath,
+            filename: job.filename,
+            config: job.config,
+          });
+        } catch (firstErr) {
+          // If a GPU backend (dml/webgpu) fails or crashes natively,
+          // automatically retry in a fresh isolated worker on CPU so transcription still succeeds.
+          if (job.config.device !== 'cpu') {
+            this.emit('deviceFallback', {
+              filename: job.filename,
+              modelId: job.config.modelId,
+              fromDevice: job.config.device,
+              toDevice: 'cpu',
+              reason: firstErr.message,
+            });
+            usedDevice = 'cpu';
+            result = await this._callWorker('transcribe', {
+              filePath: job.filePath,
+              filename: job.filename,
+              config: { ...job.config, device: 'cpu' },
+            });
+          } else {
+            throw firstErr;
+          }
+        }
 
         const transcriptData = {
           filename: job.filename,
           modelId: result.modelId,
           dtype: job.config.dtype,
-          device: job.config.device,
+          device: result.device || usedDevice,
           language: job.config.language,
           task: job.config.task,
           text: result.text,
@@ -568,11 +596,7 @@ class WhisperService extends EventEmitter {
   }
 
   async shutdown() {
-    this._clearIdleUnloadTimer();
-    if (this.worker) {
-      await this.worker.terminate().catch(() => {});
-      this.worker = null;
-    }
+    this._killWorker();
   }
 }
 

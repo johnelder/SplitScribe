@@ -1,6 +1,7 @@
-const { parentPort, workerData } = require('worker_threads');
 const { spawn } = require('child_process');
 const ffmpegPath = require('ffmpeg-static');
+
+const MODELS_DIR = process.env.WHISPER_MODELS_DIR || null;
 
 let transformersModulePromise = null;
 let loadedPipeline = null;
@@ -9,8 +10,8 @@ let loadedKey = null;
 async function getTransformers() {
   if (!transformersModulePromise) {
     transformersModulePromise = import('@huggingface/transformers').then((mod) => {
-      if (workerData && workerData.modelsDir) {
-        mod.env.cacheDir = workerData.modelsDir;
+      if (MODELS_DIR) {
+        mod.env.cacheDir = MODELS_DIR;
       }
       mod.env.allowLocalModels = true;
       mod.env.allowRemoteModels = true;
@@ -61,13 +62,12 @@ function decodeAudioToFloat32Mono16k(filePath) {
   });
 }
 
-async function loadPipeline({ modelId, dtype = 'q8', device = 'cpu', jobId, onProgress }) {
+async function loadPipeline({ modelId, dtype = 'q8', device = 'cpu' }) {
   const key = `${modelId}|${dtype}|${device}`;
   if (loadedPipeline && loadedKey === key) {
     return loadedPipeline;
   }
 
-  // Dispose previous pipeline to free memory before loading a new model
   if (loadedPipeline && typeof loadedPipeline.dispose === 'function') {
     try {
       await loadedPipeline.dispose();
@@ -79,58 +79,10 @@ async function loadPipeline({ modelId, dtype = 'q8', device = 'cpu', jobId, onPr
   loadedKey = null;
 
   const { pipeline } = await getTransformers();
-  const fileProgress = new Map();
 
   const transcriber = await pipeline('automatic-speech-recognition', modelId, {
     dtype,
     device,
-    progress_callback: (info) => {
-      if (!info) return;
-      const file = info.file || info.name || 'model';
-      if (info.status === 'progress' || info.status === 'done' || info.status === 'initiate') {
-        const pct =
-          info.status === 'done'
-            ? 100
-            : typeof info.progress === 'number'
-              ? info.progress
-              : 0;
-        fileProgress.set(file, {
-          loaded: info.loaded || 0,
-          total: info.total || 0,
-          progress: pct,
-          status: info.status,
-        });
-
-        // Compute aggregate progress across tracked files
-        let sumLoaded = 0;
-        let sumTotal = 0;
-        let pctSum = 0;
-        for (const entry of fileProgress.values()) {
-          if (entry.total > 0) {
-            sumLoaded += entry.loaded;
-            sumTotal += entry.total;
-          }
-          pctSum += entry.progress;
-        }
-        const overallPct =
-          sumTotal > 0
-            ? Math.min(100, Math.round((sumLoaded / sumTotal) * 100))
-            : Math.min(100, Math.round(pctSum / Math.max(1, fileProgress.size)));
-
-        if (onProgress) {
-          onProgress({
-            jobId,
-            modelId,
-            status: info.status,
-            file,
-            progress: Number(pct.toFixed(1)),
-            loaded: info.loaded || 0,
-            total: info.total || 0,
-            overallPct,
-          });
-        }
-      }
-    },
   });
 
   loadedPipeline = transcriber;
@@ -138,7 +90,7 @@ async function loadPipeline({ modelId, dtype = 'q8', device = 'cpu', jobId, onPr
   return transcriber;
 }
 
-parentPort.on('message', async (msg) => {
+process.on('message', async (msg) => {
   const { id, type, payload } = msg || {};
 
   try {
@@ -148,26 +100,7 @@ parentPort.on('message', async (msg) => {
       }
       loadedPipeline = null;
       loadedKey = null;
-      parentPort.postMessage({ id, ok: true, result: { unloaded: true } });
-      return;
-    }
-
-    if (type === 'download') {
-      const { modelId, dtype, device } = payload;
-      await loadPipeline({
-        modelId,
-        dtype,
-        device,
-        jobId: id,
-        onProgress: (progress) => {
-          parentPort.postMessage({ type: 'downloadProgress', progress });
-        },
-      });
-      parentPort.postMessage({
-        id,
-        ok: true,
-        result: { modelId, dtype, device, ready: true },
-      });
+      if (process.send) process.send({ id, ok: true, result: { unloaded: true } });
       return;
     }
 
@@ -179,28 +112,27 @@ parentPort.on('message', async (msg) => {
         modelId: config.modelId,
         dtype: config.dtype,
         device: config.device,
-        jobId: id,
-        onProgress: (progress) => {
-          parentPort.postMessage({ type: 'downloadProgress', progress });
-        },
       });
 
       const audio = await decodeAudioToFloat32Mono16k(filePath);
       const audioDurationMs = Math.round((audio.length / 16000) * 1000);
 
       if (audio.length < 1600) {
-        parentPort.postMessage({
-          id,
-          ok: true,
-          result: {
-            filename,
-            text: '',
-            chunks: [],
-            audioDurationMs,
-            processingMs: Date.now() - startTime,
-            modelId: config.modelId,
-          },
-        });
+        if (process.send) {
+          process.send({
+            id,
+            ok: true,
+            result: {
+              filename,
+              text: '',
+              chunks: [],
+              audioDurationMs,
+              processingMs: Date.now() - startTime,
+              modelId: config.modelId,
+              device: config.device,
+            },
+          });
+        }
         return;
       }
 
@@ -227,27 +159,32 @@ parentPort.on('message', async (msg) => {
           }))
         : [];
 
-      parentPort.postMessage({
-        id,
-        ok: true,
-        result: {
-          filename,
-          text,
-          chunks,
-          audioDurationMs,
-          processingMs: Date.now() - startTime,
-          modelId: config.modelId,
-        },
-      });
+      if (process.send) {
+        process.send({
+          id,
+          ok: true,
+          result: {
+            filename,
+            text,
+            chunks,
+            audioDurationMs,
+            processingMs: Date.now() - startTime,
+            modelId: config.modelId,
+            device: config.device,
+          },
+        });
+      }
       return;
     }
 
     throw new Error(`Unknown worker message type: ${type}`);
   } catch (err) {
-    parentPort.postMessage({
-      id,
-      ok: false,
-      error: err && err.message ? err.message : String(err),
-    });
+    if (process.send) {
+      process.send({
+        id,
+        ok: false,
+        error: err && err.message ? err.message : String(err),
+      });
+    }
   }
 });

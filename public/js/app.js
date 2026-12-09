@@ -3,6 +3,7 @@
     status: {},
     logs: [],
     recordings: [],
+    sessions: [],
     llmConfig: {},
     llmPresets: {},
     whisperState: {},
@@ -12,6 +13,7 @@
     recorder: 'pieceRecorder.settings.v1',
     llm: 'pieceRecorder.llmConfig.v1',
     whisper: 'pieceRecorder.whisperConfig.v1',
+    ui: 'pieceRecorder.ui.v1',
   };
 
   const DEFAULT_RECORDER_SETTINGS = {
@@ -78,6 +80,50 @@
 
   const recordingsListEl = document.getElementById('recordingsList');
   const refreshRecordingsBtn = document.getElementById('refreshRecordingsBtn');
+  const recordingsSessionOnly = document.getElementById('recordingsSessionOnly');
+  const recordingsSessionLabel = document.getElementById('recordingsSessionLabel');
+
+  // Session Management Bar & Modal Elements
+  const sessionSelect = document.getElementById('sessionSelect');
+  const sessionMetaHint = document.getElementById('sessionMetaHint');
+  const newSessionBtn = document.getElementById('newSessionBtn');
+  const renameSessionBtn = document.getElementById('renameSessionBtn');
+  const browseSessionsBtn = document.getElementById('browseSessionsBtn');
+
+  const sessionEditModal = document.getElementById('sessionEditModal');
+  const sessionEditModalTitle = document.getElementById('sessionEditModalTitle');
+  const closeSessionEditModalBtn = document.getElementById('closeSessionEditModalBtn');
+  const cancelSessionEditBtn = document.getElementById('cancelSessionEditBtn');
+  const sessionEditForm = document.getElementById('sessionEditForm');
+  const sessionNameInput = document.getElementById('sessionNameInput');
+  const sessionNotesInput = document.getElementById('sessionNotesInput');
+  const submitSessionEditBtn = document.getElementById('submitSessionEditBtn');
+
+  const sessionsBrowserModal = document.getElementById('sessionsBrowserModal');
+  const closeSessionsBrowserBtn = document.getElementById('closeSessionsBrowserBtn');
+  const doneSessionsBrowserBtn = document.getElementById('doneSessionsBrowserBtn');
+  const browserNewSessionBtn = document.getElementById('browserNewSessionBtn');
+  const sessionsBrowserList = document.getElementById('sessionsBrowserList');
+
+  // Section 4 Tabs & Running Transcript Elements
+  const tabBtnRecordings = document.getElementById('tabBtnRecordings');
+  const tabBtnTranscript = document.getElementById('tabBtnTranscript');
+  const tabCountRecordings = document.getElementById('tabCountRecordings');
+  const tabCountTranscript = document.getElementById('tabCountTranscript');
+  const tabPanelRecordings = document.getElementById('tabPanelRecordings');
+  const tabPanelTranscript = document.getElementById('tabPanelTranscript');
+
+  const rtSessionSelect = document.getElementById('rtSessionSelect');
+  const rtTranscribeMissingBtn = document.getElementById('rtTranscribeMissingBtn');
+  const rtCopyBtn = document.getElementById('rtCopyBtn');
+  const rtDownloadTxtBtn = document.getElementById('rtDownloadTxtBtn');
+  const rtDownloadJsonBtn = document.getElementById('rtDownloadJsonBtn');
+  const rtShowMarkers = document.getElementById('rtShowMarkers');
+  const rtShowSplits = document.getElementById('rtShowSplits');
+  const rtShowLimits = document.getElementById('rtShowLimits');
+  const rtShowGaps = document.getElementById('rtShowGaps');
+  const rtSummaryStrip = document.getElementById('rtSummaryStrip');
+  const runningTranscriptBody = document.getElementById('runningTranscriptBody');
 
   // LLM Config DOM Elements
   const llmDetails = document.getElementById('llmDetails');
@@ -143,6 +189,12 @@
   let currentStatus = initial.status || { state: 'idle' };
   let allLogs = Array.isArray(initial.logs) ? initial.logs.slice() : [];
   let recordings = Array.isArray(initial.recordings) ? initial.recordings.slice() : [];
+  let sessions = Array.isArray(initial.sessions) ? initial.sessions.slice() : [];
+  let loadedSessionId = null;
+  let sessionEditMode = 'create'; // 'create' | 'rename'
+  let sessionEditTargetId = null;
+  let activeSection4Tab = 'recordings';
+  let currentRunningTranscript = null;
   let serverLlmConfig = initial.llmConfig || {};
   const llmPresets = initial.llmPresets || {};
   let whisperState = initial.whisperState || {
@@ -751,12 +803,31 @@
 
   function renderRecordings(list) {
     recordings = list || [];
-    if (recordings.length === 0) {
-      recordingsListEl.innerHTML = '<div class="empty-state">No recordings saved yet.</div>';
+    const activeMeta = sessions.find((s) => s.sessionId === loadedSessionId);
+    const filterBySession = Boolean(recordingsSessionOnly && recordingsSessionOnly.checked && loadedSessionId);
+    if (recordingsSessionLabel) {
+      recordingsSessionLabel.textContent = filterBySession
+        ? activeMeta?.name || loadedSessionId
+        : 'All sessions';
+    }
+
+    const visibleRecordings = filterBySession
+      ? recordings.filter((r) => r.sessionId === loadedSessionId)
+      : recordings;
+
+    if (tabCountRecordings) {
+      tabCountRecordings.textContent = String(visibleRecordings.length);
+    }
+    if (visibleRecordings.length === 0) {
+      recordingsListEl.innerHTML = `<div class="empty-state">${
+        filterBySession
+          ? 'No recordings in this session yet. Click Start Recording to capture Part #1.'
+          : 'No recordings saved yet.'
+      }</div>`;
       return;
     }
 
-    recordingsListEl.innerHTML = recordings
+    recordingsListEl.innerHTML = visibleRecordings
       .map((rec) => {
         const isAudio = rec.type === 'audio';
         const formatTag =
@@ -868,11 +939,14 @@
 
     try {
       startBtn.disabled = true;
-      await apiRequest('/api/record/start', {
+      const loadedMeta = sessions.find((s) => s.sessionId === loadedSessionId);
+      const data = await apiRequest('/api/record/start', {
         method: 'POST',
         body: JSON.stringify({
           deviceId,
           deviceName,
+          sessionId: loadedSessionId || undefined,
+          sessionName: loadedMeta?.name || undefined,
           maxFileSizeMb: Number(maxFileSizeMbInput.value),
           quietThresholdDb: Number(quietThresholdInput.value),
           quietDurationMs: Number(quietDurationInput.value),
@@ -880,6 +954,13 @@
           channels: Number(channelsSelect.value),
         }),
       });
+      if (data.session?.sessionId) {
+        loadedSessionId = data.session.sessionId;
+        if (Array.isArray(data.sessions)) {
+          renderSessionsDropdown(data.sessions);
+        }
+        saveUiPrefs();
+      }
     } catch (err) {
       showAlert(err.message);
       updateStatusUI(currentStatus);
@@ -1070,12 +1151,22 @@
   function renderWhisperModels() {
     const models = whisperState.models || [];
     const selectedId = whisperState.config?.modelId;
+    const activeDtype = whisperDtypeSelect.value || whisperState.config?.dtype || 'q8';
     const dl = whisperState.download || {};
 
     whisperModelsListEl.innerHTML = models
       .map((m) => {
         const isSelected = m.id === selectedId;
         const isDownloadingThis = dl.active && dl.modelId === m.id;
+        const dtypes = Array.isArray(m.downloadedDtypes) ? m.downloadedDtypes : [];
+        const hasActiveDtype = dtypes.includes(activeDtype);
+        const dtypeTagText =
+          dtypes.length > 0
+            ? `✓ Downloaded [${dtypes.join(', ')}] (${m.diskSizeFormatted})`
+            : m.downloaded
+              ? `✓ Downloaded (${m.diskSizeFormatted})`
+              : m.approxSize;
+
         return `
           <div class="model-row ${isSelected ? 'selected' : ''}">
             <label class="model-row-left">
@@ -1084,7 +1175,7 @@
                 <div class="model-title-line">
                   <span>${escapeHtml(m.name)}</span>
                   ${m.recommended ? '<span class="model-tag recommended">Recommended</span>' : ''}
-                  ${m.downloaded ? `<span class="model-tag downloaded">✓ Downloaded (${escapeHtml(m.diskSizeFormatted)})</span>` : `<span class="model-tag">${escapeHtml(m.approxSize)}</span>`}
+                  <span class="model-tag ${m.downloaded ? 'downloaded' : ''}">${escapeHtml(dtypeTagText)}</span>
                 </div>
                 <div class="model-desc">${escapeHtml(m.description)}</div>
                 <div class="model-meta">
@@ -1099,11 +1190,11 @@
             <div class="model-row-actions">
               <button
                 type="button"
-                class="btn ${m.downloaded ? 'btn-ghost' : 'btn-primary'} btn-sm"
+                class="btn ${hasActiveDtype ? 'btn-ghost' : 'btn-primary'} btn-sm"
                 data-download-model="${escapeHtml(m.id)}"
                 ${dl.active ? 'disabled' : ''}
               >
-                ${isDownloadingThis ? `Downloading ${dl.overallPct || 0}%` : m.downloaded ? 'Verify / Update' : 'Download'}
+                ${isDownloadingThis ? `Downloading ${dl.overallPct || 0}%` : hasActiveDtype ? `Verify (${escapeHtml(activeDtype)})` : `Download (${escapeHtml(activeDtype)})`}
               </button>
               ${
                 m.downloaded
@@ -1362,9 +1453,183 @@
     try {
       const data = await apiRequest('/api/recordings');
       renderRecordings(data.recordings);
+      await refreshSessionsAndTranscript();
     } catch (err) {
       showAlert(err.message);
     }
+  });
+
+  // Section 4 Tab & Running Transcript Listeners
+  tabBtnRecordings.addEventListener('click', () => setSection4Tab('recordings'));
+  tabBtnTranscript.addEventListener('click', () => setSection4Tab('transcript'));
+
+  rtSessionSelect.addEventListener('change', () => {
+    if (rtSessionSelect.value) {
+      loadSession(rtSessionSelect.value);
+    }
+  });
+
+  sessionSelect.addEventListener('change', () => {
+    if (sessionSelect.value) {
+      loadSession(sessionSelect.value);
+    }
+  });
+
+  recordingsSessionOnly.addEventListener('change', () => {
+    saveUiPrefs();
+    renderRecordings(recordings);
+  });
+
+  newSessionBtn.addEventListener('click', () => openSessionEditModal('create'));
+  browserNewSessionBtn.addEventListener('click', () => {
+    closeModal(sessionsBrowserModal);
+    openSessionEditModal('create');
+  });
+  renameSessionBtn.addEventListener('click', () => {
+    if (!loadedSessionId) {
+      openSessionEditModal('create');
+      return;
+    }
+    openSessionEditModal('rename', loadedSessionId);
+  });
+  browseSessionsBtn.addEventListener('click', () => {
+    renderSessionsBrowser();
+    openModal(sessionsBrowserModal);
+  });
+
+  closeSessionEditModalBtn.addEventListener('click', () => closeModal(sessionEditModal));
+  cancelSessionEditBtn.addEventListener('click', () => closeModal(sessionEditModal));
+  sessionEditModal.addEventListener('click', (ev) => {
+    if (ev.target === sessionEditModal) closeModal(sessionEditModal);
+  });
+
+  closeSessionsBrowserBtn.addEventListener('click', () => closeModal(sessionsBrowserModal));
+  doneSessionsBrowserBtn.addEventListener('click', () => closeModal(sessionsBrowserModal));
+  sessionsBrowserModal.addEventListener('click', (ev) => {
+    if (ev.target === sessionsBrowserModal) closeModal(sessionsBrowserModal);
+  });
+
+  sessionEditForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const name = sessionNameInput.value.trim();
+    const notes = sessionNotesInput.value.trim();
+    if (!name) return;
+
+    submitSessionEditBtn.disabled = true;
+    try {
+      if (sessionEditMode === 'rename' && sessionEditTargetId) {
+        const data = await apiRequest(`/api/sessions/${encodeURIComponent(sessionEditTargetId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name, notes }),
+        });
+        renderSessionsDropdown(data.sessions);
+        if (loadedSessionId === sessionEditTargetId) {
+          await loadSession(sessionEditTargetId, { preserveLiveLogs: currentStatus.state !== 'idle' });
+        }
+      } else {
+        const data = await apiRequest('/api/sessions', {
+          method: 'POST',
+          body: JSON.stringify({ name, notes }),
+        });
+        renderSessionsDropdown(data.sessions);
+        await loadSession(data.session.sessionId);
+      }
+      closeModal(sessionEditModal);
+    } catch (err) {
+      showAlert(err.message);
+    } finally {
+      submitSessionEditBtn.disabled = false;
+    }
+  });
+
+  sessionsBrowserList.addEventListener('click', async (ev) => {
+    const loadBtn = ev.target.closest('[data-session-load]');
+    if (loadBtn) {
+      const sid = loadBtn.getAttribute('data-session-load');
+      closeModal(sessionsBrowserModal);
+      await loadSession(sid);
+      return;
+    }
+
+    const renameBtn = ev.target.closest('[data-session-rename]');
+    if (renameBtn) {
+      const sid = renameBtn.getAttribute('data-session-rename');
+      closeModal(sessionsBrowserModal);
+      openSessionEditModal('rename', sid);
+      return;
+    }
+
+    const delBtn = ev.target.closest('[data-session-delete]');
+    if (delBtn) {
+      const sid = delBtn.getAttribute('data-session-delete');
+      const meta = sessions.find((s) => s.sessionId === sid);
+      const label = meta ? `${meta.name} (${sid})` : sid;
+      if (!confirm(`Delete session "${label}" and ALL its recordings, transcripts, and timing logs?`)) {
+        return;
+      }
+      try {
+        const data = await apiRequest(`/api/sessions/${encodeURIComponent(sid)}`, {
+          method: 'DELETE',
+        });
+        if (loadedSessionId === sid) {
+          loadedSessionId = data.sessions[0]?.sessionId || null;
+        }
+        renderSessionsDropdown(data.sessions);
+        renderSessionsBrowser();
+        if (loadedSessionId) {
+          await loadSession(loadedSessionId);
+        } else {
+          allLogs = [];
+          currentRunningTranscript = null;
+          renderLogs();
+          renderRecordings(recordings);
+          renderRunningTranscript();
+        }
+      } catch (err) {
+        showAlert(err.message);
+      }
+    }
+  });
+
+  for (const cb of [rtShowMarkers, rtShowSplits, rtShowLimits, rtShowGaps]) {
+    cb.addEventListener('change', () => {
+      saveUiPrefs();
+      renderRunningTranscript();
+    });
+  }
+
+  rtTranscribeMissingBtn.addEventListener('click', async () => {
+    const sid = rtSessionSelect.value;
+    if (!sid) return;
+    try {
+      rtTranscribeMissingBtn.disabled = true;
+      await apiRequest(`/api/sessions/${encodeURIComponent(sid)}/transcribe-missing`, {
+        method: 'POST',
+      });
+    } catch (err) {
+      showAlert(`Could not queue session transcription: ${err.message}`);
+      renderRunningTranscript();
+    }
+  });
+
+  rtCopyBtn.addEventListener('click', async () => {
+    if (!currentRunningTranscript) return;
+    try {
+      await navigator.clipboard.writeText(buildRunningTranscriptPlainText(currentRunningTranscript));
+      const prev = rtCopyBtn.textContent;
+      rtCopyBtn.textContent = 'Copied!';
+      setTimeout(() => {
+        rtCopyBtn.textContent = prev;
+      }, 1500);
+    } catch (_err) {
+      showAlert('Could not copy running transcript to clipboard.');
+    }
+  });
+
+  runningTranscriptBody.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-rt-transcribe]');
+    if (!btn) return;
+    requestTranscription(btn.getAttribute('data-rt-transcribe'));
   });
 
   recordingsListEl.addEventListener('click', async (ev) => {
@@ -1394,6 +1659,410 @@
     }
   });
 
+  // --- Section 4 Tabs, Session Management & Running Transcript ---
+  function saveUiPrefs() {
+    writeStorage(STORAGE_KEYS.ui, {
+      activeTab: activeSection4Tab,
+      loadedSessionId,
+      recordingsSessionOnly: Boolean(recordingsSessionOnly.checked),
+      rtShowMarkers: Boolean(rtShowMarkers.checked),
+      rtShowSplits: Boolean(rtShowSplits.checked),
+      rtShowLimits: Boolean(rtShowLimits.checked),
+      rtShowGaps: Boolean(rtShowGaps.checked),
+    });
+  }
+
+  function setSection4Tab(tabName, { save = true } = {}) {
+    activeSection4Tab = tabName === 'transcript' ? 'transcript' : 'recordings';
+    const isRecs = activeSection4Tab === 'recordings';
+
+    tabBtnRecordings.classList.toggle('active', isRecs);
+    tabBtnRecordings.setAttribute('aria-selected', String(isRecs));
+    tabPanelRecordings.classList.toggle('hidden', !isRecs);
+
+    tabBtnTranscript.classList.toggle('active', !isRecs);
+    tabBtnTranscript.setAttribute('aria-selected', String(!isRecs));
+    tabPanelTranscript.classList.toggle('hidden', isRecs);
+
+    if (save) saveUiPrefs();
+    if (!isRecs && loadedSessionId) {
+      fetchRunningTranscript(loadedSessionId);
+    }
+  }
+
+  function loadUiPrefs() {
+    const saved = readStorage(STORAGE_KEYS.ui);
+    if (!saved) return;
+    if (typeof saved.loadedSessionId === 'string' && saved.loadedSessionId) {
+      loadedSessionId = saved.loadedSessionId;
+    }
+    if (typeof saved.recordingsSessionOnly === 'boolean') {
+      recordingsSessionOnly.checked = saved.recordingsSessionOnly;
+    }
+    if (typeof saved.rtShowMarkers === 'boolean') rtShowMarkers.checked = saved.rtShowMarkers;
+    if (typeof saved.rtShowSplits === 'boolean') rtShowSplits.checked = saved.rtShowSplits;
+    if (typeof saved.rtShowLimits === 'boolean') rtShowLimits.checked = saved.rtShowLimits;
+    if (typeof saved.rtShowGaps === 'boolean') rtShowGaps.checked = saved.rtShowGaps;
+    if (saved.activeTab) setSection4Tab(saved.activeTab, { save: false });
+  }
+
+  function updateSessionMetaHint() {
+    const meta = sessions.find((s) => s.sessionId === loadedSessionId);
+    const isRecording = currentStatus.state !== 'idle';
+    sessionSelect.disabled = isRecording;
+    newSessionBtn.disabled = isRecording;
+    renameSessionBtn.disabled = !meta;
+
+    if (!meta) {
+      sessionMetaHint.textContent = 'Create a named session or click Start Recording to create one automatically.';
+      return;
+    }
+
+    const notesPart = meta.notes ? ` · "${meta.notes}"` : '';
+    if (meta.isActive) {
+      sessionMetaHint.textContent = `Recording live into "${meta.name}"${notesPart}`;
+    } else if (meta.partCount === 0) {
+      sessionMetaHint.textContent = `New session ready — Start Recording begins Part #1${notesPart}`;
+    } else {
+      sessionMetaHint.textContent = `${meta.partCount} part(s) · ${meta.totalDurationFormatted} · Start Recording appends Part #${meta.partCount + 1}${notesPart}`;
+    }
+  }
+
+  function openSessionEditModal(mode, targetSessionId = null) {
+    sessionEditMode = mode;
+    sessionEditTargetId = targetSessionId;
+    if (mode === 'rename' && targetSessionId) {
+      const meta = sessions.find((s) => s.sessionId === targetSessionId);
+      sessionEditModalTitle.textContent = 'Rename Session';
+      submitSessionEditBtn.textContent = 'Save Changes';
+      sessionNameInput.value = meta?.name || '';
+      sessionNotesInput.value = meta?.notes || '';
+    } else {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const suggested = `Session ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      sessionEditModalTitle.textContent = 'New Recording Session';
+      submitSessionEditBtn.textContent = 'Create & Load Session';
+      sessionNameInput.value = suggested;
+      sessionNotesInput.value = '';
+    }
+    openModal(sessionEditModal);
+    setTimeout(() => {
+      sessionNameInput.focus();
+      sessionNameInput.select();
+    }, 30);
+  }
+
+  function renderSessionsBrowser() {
+    if (!sessions || sessions.length === 0) {
+      sessionsBrowserList.innerHTML = '<div class="empty-state">No sessions yet. Click "+ New Session" to create one.</div>';
+      return;
+    }
+
+    sessionsBrowserList.innerHTML = sessions
+      .map((s) => {
+        const isLoaded = s.sessionId === loadedSessionId;
+        const canSwitch = currentStatus.state === 'idle' || s.isActive;
+        return `
+          <div class="session-card ${isLoaded ? 'loaded' : ''}">
+            <div class="session-card-info">
+              <div class="session-card-title">
+                <span>${escapeHtml(s.name)}</span>
+                ${s.isActive ? '<span class="ev-badge ev-SESSION_START">LIVE</span>' : ''}
+                ${isLoaded ? '<span class="model-tag recommended">Loaded</span>' : ''}
+              </div>
+              ${s.notes ? `<div class="session-card-notes">${escapeHtml(s.notes)}</div>` : ''}
+              <div class="session-card-meta">
+                ID: ${escapeHtml(s.sessionId)} · ${s.partCount} part(s) · ${s.transcribedCount}/${s.partCount} transcribed · ${escapeHtml(s.totalDurationFormatted)}${s.deviceName ? ` · ${escapeHtml(s.deviceName)}` : ''}
+              </div>
+            </div>
+            <div class="session-card-actions">
+              <button type="button" class="btn ${isLoaded ? 'btn-ghost' : 'btn-primary'} btn-sm" data-session-load="${escapeHtml(s.sessionId)}" ${!canSwitch ? 'disabled' : ''}>
+                ${isLoaded ? 'Reload' : 'Load Session'}
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" data-session-rename="${escapeHtml(s.sessionId)}">Rename</button>
+              <button type="button" class="btn btn-danger-ghost btn-sm" data-session-delete="${escapeHtml(s.sessionId)}" ${s.isActive ? 'disabled' : ''}>Delete</button>
+            </div>
+          </div>`;
+      })
+      .join('');
+  }
+
+  function renderSessionsDropdown(list, { autoSelectActive = false } = {}) {
+    sessions = Array.isArray(list) ? list : [];
+
+    if (sessions.length === 0) {
+      loadedSessionId = null;
+      sessionSelect.innerHTML = '<option value="">No sessions yet — click + New Session</option>';
+      rtSessionSelect.innerHTML = '<option value="">No sessions yet</option>';
+      tabCountTranscript.textContent = '0';
+      rtTranscribeMissingBtn.disabled = true;
+      currentRunningTranscript = null;
+      updateSessionMetaHint();
+      renderSessionsBrowser();
+      renderRecordings(recordings);
+      renderRunningTranscript();
+      return;
+    }
+
+    sessionSelect.innerHTML = sessions
+      .map(
+        (s) =>
+          `<option value="${escapeHtml(s.sessionId)}">${escapeHtml(s.name)}${s.isActive ? ' (LIVE)' : ''} — ${s.partCount} part${s.partCount === 1 ? '' : 's'} (${escapeHtml(s.totalDurationFormatted)})</option>`
+      )
+      .join('');
+
+    rtSessionSelect.innerHTML = sessions
+      .map(
+        (s) =>
+          `<option value="${escapeHtml(s.sessionId)}">${escapeHtml(s.name)}${s.isActive ? ' (LIVE)' : ''} — ${s.transcribedCount}/${s.partCount} transcribed</option>`
+      )
+      .join('');
+
+    const activeSess = sessions.find((s) => s.isActive);
+    if ((autoSelectActive || currentStatus.state !== 'idle') && activeSess) {
+      loadedSessionId = activeSess.sessionId;
+    } else if (!loadedSessionId || !sessions.some((s) => s.sessionId === loadedSessionId)) {
+      loadedSessionId = sessions[0].sessionId;
+    }
+
+    sessionSelect.value = loadedSessionId;
+    rtSessionSelect.value = loadedSessionId;
+
+    const selected = sessions.find((s) => s.sessionId === loadedSessionId);
+    if (selected) {
+      tabCountTranscript.textContent = `${selected.transcribedCount}/${selected.partCount}`;
+    }
+
+    updateSessionMetaHint();
+    renderSessionsBrowser();
+    renderRecordings(recordings);
+  }
+
+  async function loadSession(sessionId, { preserveLiveLogs = false } = {}) {
+    if (!sessionId) return;
+    try {
+      const data = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}`);
+      loadedSessionId = data.session.sessionId;
+      sessionSelect.value = loadedSessionId;
+      rtSessionSelect.value = loadedSessionId;
+      saveUiPrefs();
+
+      // Load this session's timing log into Section 3 (unless we're preserving active live logs)
+      if (!preserveLiveLogs) {
+        allLogs = Array.isArray(data.session.logs) ? data.session.logs.slice() : [];
+        renderLogs();
+      }
+
+      currentRunningTranscript = data.runningTranscript;
+      tabCountTranscript.textContent = `${currentRunningTranscript.transcribedParts}/${currentRunningTranscript.totalParts}`;
+      updateSessionMetaHint();
+      renderSessionsBrowser();
+      renderRecordings(recordings);
+      renderRunningTranscript();
+    } catch (err) {
+      showAlert(`Could not load session: ${err.message}`);
+    }
+  }
+
+  function updateRunningTranscriptExportLinks(sessionId) {
+    if (!sessionId) {
+      rtDownloadTxtBtn.href = '#';
+      rtDownloadJsonBtn.href = '#';
+      return;
+    }
+    const qs = new URLSearchParams({
+      format: 'txt',
+      download: '1',
+      markers: rtShowMarkers.checked ? '1' : '0',
+      splits: rtShowSplits.checked ? '1' : '0',
+      limits: rtShowLimits.checked ? '1' : '0',
+    });
+    rtDownloadTxtBtn.href = `/api/sessions/${encodeURIComponent(sessionId)}/transcript?${qs.toString()}`;
+    rtDownloadJsonBtn.href = `/api/sessions/${encodeURIComponent(sessionId)}/transcript?download=1`;
+  }
+
+  async function fetchRunningTranscript(sessionId) {
+    if (!sessionId) {
+      currentRunningTranscript = null;
+      renderRunningTranscript();
+      return;
+    }
+    try {
+      const data = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/transcript`);
+      currentRunningTranscript = data.runningTranscript;
+      tabCountTranscript.textContent = `${currentRunningTranscript.transcribedParts}/${currentRunningTranscript.totalParts}`;
+      updateRunningTranscriptExportLinks(sessionId);
+      renderRunningTranscript();
+    } catch (err) {
+      runningTranscriptBody.innerHTML = `<div class="empty-state">Could not load running transcript: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function refreshSessionsAndTranscript({ autoSelectActive = false } = {}) {
+    try {
+      const data = await apiRequest('/api/sessions');
+      renderSessionsDropdown(data.sessions, { autoSelectActive });
+      if (rtSessionSelect.value) {
+        await fetchRunningTranscript(rtSessionSelect.value);
+      }
+    } catch (_err) {
+      // ignore transient errors
+    }
+  }
+
+  function markTitleForRunningTranscript(type) {
+    const map = {
+      SESSION_START: 'SESSION START',
+      MARKER: '⚑ MARKED TIME',
+      SIZE_LIMIT_REACHED: '20 MB LIMIT',
+      QUIET_SPLIT: '✂ QUIET SPLIT',
+      MANUAL_SPLIT: '✂ MANUAL SPLIT',
+      SESSION_STOP: 'SESSION STOP',
+    };
+    return map[type] || type;
+  }
+
+  function buildRunningTranscriptPlainText(rt) {
+    if (!rt) return '';
+    const lines = [];
+    const titleLabel =
+      rt.sessionName && rt.sessionName !== rt.sessionId
+        ? `${rt.sessionName} (${rt.sessionId})`
+        : `Session ${rt.sessionId}`;
+    lines.push(`=== Piece Recorder Running Transcript — ${titleLabel} ===`);
+    if (rt.sessionNotes) lines.push(`Notes: ${rt.sessionNotes}`);
+    if (rt.deviceName) lines.push(`Device: ${rt.deviceName}`);
+    lines.push(
+      `Started: ${rt.sessionStartWall} | Parts transcribed: ${rt.transcribedParts}/${rt.totalParts} | Total audio: ${rt.totalDurationFormatted}`
+    );
+    lines.push('');
+
+    for (const item of rt.items || []) {
+      if (item.kind === 'mark') {
+        if (item.eventType === 'MARKER' && !rtShowMarkers.checked) continue;
+        if (
+          (item.eventType === 'QUIET_SPLIT' || item.eventType === 'MANUAL_SPLIT') &&
+          !rtShowSplits.checked
+        ) {
+          continue;
+        }
+        if (item.eventType === 'SIZE_LIMIT_REACHED' && !rtShowLimits.checked) continue;
+        lines.push(
+          `\n--- [${markTitleForRunningTranscript(item.eventType)} @ ${item.sessionFormatted} | Wall ${item.wallTime}] ${item.message} ---\n`
+        );
+      } else if (item.kind === 'speech') {
+        lines.push(`[${item.sessionFormatted} | ${item.wallTime} | Part #${item.partNumber}] ${item.text}`);
+      } else if (item.kind === 'untranscribed_part' && rtShowGaps.checked) {
+        lines.push(
+          `[${item.sessionFormatted} | ${item.wallTime} | Part #${item.partNumber}] (${item.isActive ? 'Recording…' : `Not yet transcribed — ${item.filename}`})`
+        );
+      }
+    }
+
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  }
+
+  function renderRunningTranscript() {
+    const rt = currentRunningTranscript;
+    if (!rt) {
+      rtSummaryStrip.classList.add('hidden');
+      rtTranscribeMissingBtn.disabled = true;
+      runningTranscriptBody.innerHTML =
+        '<div class="empty-state">No recording session selected yet. Start a recording or select a saved session above.</div>';
+      return;
+    }
+
+    updateRunningTranscriptExportLinks(rt.sessionId);
+
+    const missingCount = Array.isArray(rt.untranscribedFiles) ? rt.untranscribedFiles.length : 0;
+    rtTranscribeMissingBtn.disabled = missingCount === 0;
+    rtTranscribeMissingBtn.textContent =
+      missingCount > 0 ? `Transcribe Missing (${missingCount})` : 'All Parts Transcribed';
+
+    rtSummaryStrip.classList.remove('hidden');
+    const titleLabel =
+      rt.sessionName && rt.sessionName !== rt.sessionId
+        ? `${rt.sessionName} (${rt.sessionId})`
+        : rt.sessionId;
+    rtSummaryStrip.innerHTML = `
+      <span>Session: <strong>${escapeHtml(titleLabel)}</strong>${rt.isActive ? ' <span class="ev-badge ev-SESSION_START">LIVE</span>' : ''}</span>
+      <span>Started: <strong>${escapeHtml(rt.sessionStartWall)}</strong></span>
+      <span>Total Audio: <strong>${escapeHtml(rt.totalDurationFormatted)}</strong></span>
+      <span>Transcribed: <strong>${rt.transcribedParts}/${rt.totalParts}</strong></span>
+      <span>Splits: <strong>${rt.splitCount}</strong></span>
+      <span>Manual Markers: <strong>${rt.manualMarkerCount}</strong></span>
+    `;
+
+    const activeFilename = whisperState.queue?.activeJob?.filename;
+    const pendingSet = new Set((whisperState.queue?.pending || []).map((j) => j.filename));
+
+    const htmlRows = [];
+    for (const item of rt.items || []) {
+      if (item.kind === 'mark') {
+        if (item.eventType === 'MARKER' && !rtShowMarkers.checked) continue;
+        if (
+          (item.eventType === 'QUIET_SPLIT' || item.eventType === 'MANUAL_SPLIT') &&
+          !rtShowSplits.checked
+        ) {
+          continue;
+        }
+        if (item.eventType === 'SIZE_LIMIT_REACHED' && !rtShowLimits.checked) continue;
+
+        htmlRows.push(`
+          <div class="rt-mark-row mark-${escapeHtml(item.eventType)}">
+            <span class="ev-badge ev-${escapeHtml(item.eventType)}">${escapeHtml(markTitleForRunningTranscript(item.eventType))}</span>
+            <span class="rt-mark-time">${escapeHtml(item.sessionFormatted)} · Wall ${escapeHtml(item.wallTime)}</span>
+            <span class="rt-mark-msg">${escapeHtml(item.message)}</span>
+          </div>`);
+        continue;
+      }
+
+      if (item.kind === 'speech') {
+        htmlRows.push(`
+          <div class="rt-speech-row">
+            <div class="rt-speech-time">
+              <span>${escapeHtml(item.sessionFormatted)}</span>
+              <span class="rt-speech-sub">Wall ${escapeHtml(item.wallTime)} · Part #${item.partNumber}</span>
+            </div>
+            <div class="rt-speech-text">${escapeHtml(item.text)}</div>
+          </div>`);
+        continue;
+      }
+
+      if (item.kind === 'silence_part') {
+        htmlRows.push(`
+          <div class="rt-gap-row">
+            <span class="mono">Part #${item.partNumber} · ${escapeHtml(item.sessionFormatted)} (Wall ${escapeHtml(item.wallTime)}) — ${escapeHtml(item.text)}</span>
+          </div>`);
+        continue;
+      }
+
+      if (item.kind === 'untranscribed_part' && rtShowGaps.checked) {
+        const isActiveJob = activeFilename === item.filename;
+        const isQueued = pendingSet.has(item.filename);
+        const actionHtml = item.isActive
+          ? '<span class="ev-badge ev-SESSION_START">RECORDING…</span>'
+          : isActiveJob
+            ? '<span class="ev-badge ev-WHISPER_QUEUED">TRANSCRIBING…</span>'
+            : isQueued
+              ? '<span class="ev-badge ev-WHISPER_QUEUED">QUEUED</span>'
+              : `<button type="button" class="btn btn-secondary btn-sm" data-rt-transcribe="${escapeHtml(item.filename)}">Transcribe</button>`;
+
+        htmlRows.push(`
+          <div class="rt-gap-row">
+            <span class="mono">Part #${item.partNumber} (${escapeHtml(item.durationFormatted)}) · ${escapeHtml(item.sessionFormatted)} · Wall ${escapeHtml(item.wallTime)} — ${item.isActive ? 'Currently recording' : 'Not yet transcribed'}</span>
+            ${actionHtml}
+          </div>`);
+      }
+    }
+
+    runningTranscriptBody.innerHTML =
+      htmlRows.length > 0
+        ? htmlRows.join('')
+        : '<div class="empty-state">No transcript entries match the current filters. Transcribe one or more parts to populate the running transcript.</div>';
+  }
+
   // Whisper Modal & Transcript Modal Listeners
   openWhisperModalBtn.addEventListener('click', () => openModal(whisperModal));
   openWhisperFromRecsBtn.addEventListener('click', () => openModal(whisperModal));
@@ -1413,6 +2082,8 @@
     if (ev.key === 'Escape') {
       closeModal(whisperModal);
       closeModal(transcriptModal);
+      closeModal(sessionEditModal);
+      closeModal(sessionsBrowserModal);
     }
   });
 
@@ -1474,7 +2145,6 @@
 
     es.addEventListener('init', (ev) => {
       const payload = JSON.parse(ev.data);
-      allLogs = payload.logs || [];
       if (payload.whisper) {
         whisperState = {
           ...payload.whisper,
@@ -1483,12 +2153,31 @@
         renderWhisperUI();
       }
       updateStatusUI(payload.status);
-      renderLogs();
       renderRecordings(payload.recordings || []);
+      if (payload.sessions) {
+        renderSessionsDropdown(payload.sessions);
+      }
+      if (payload.status?.state !== 'idle') {
+        allLogs = payload.logs || [];
+        renderLogs();
+        if (loadedSessionId) {
+          fetchRunningTranscript(loadedSessionId);
+        }
+      } else if (loadedSessionId) {
+        loadSession(loadedSessionId);
+      } else {
+        allLogs = payload.logs || [];
+        renderLogs();
+      }
     });
 
     es.addEventListener('status', (ev) => {
       updateStatusUI(JSON.parse(ev.data));
+      updateSessionMetaHint();
+    });
+
+    es.addEventListener('sessionsChanged', (ev) => {
+      renderSessionsDropdown(JSON.parse(ev.data));
     });
 
     es.addEventListener('telemetry', (ev) => {
@@ -1518,6 +2207,15 @@
       }
 
       renderLogs();
+
+      // Keep the running transcript live-updated whenever markers, splits, or sessions change
+      if (
+        ['SESSION_START', 'SESSION_STOP', 'MARKER', 'QUIET_SPLIT', 'MANUAL_SPLIT', 'SIZE_LIMIT_REACHED'].includes(
+          entry.type
+        )
+      ) {
+        refreshSessionsAndTranscript({ autoSelectActive: entry.type === 'SESSION_START' });
+      }
     });
 
     es.addEventListener('logsCleared', () => {
@@ -1527,6 +2225,7 @@
 
     es.addEventListener('recordingsChanged', (ev) => {
       renderRecordings(JSON.parse(ev.data));
+      refreshSessionsAndTranscript();
     });
 
     es.addEventListener('whisperConfig', (ev) => {
@@ -1548,10 +2247,12 @@
     es.addEventListener('whisperQueue', (ev) => {
       whisperState.queue = JSON.parse(ev.data);
       renderWhisperUI();
+      renderRunningTranscript();
     });
 
     es.addEventListener('whisperTranscript', () => {
       renderWhisperUI();
+      refreshSessionsAndTranscript();
     });
   }
 
@@ -1559,9 +2260,16 @@
   loadRecorderSettings();
   loadLlmSettingsLocal();
   loadWhisperSettingsLocal();
+  loadUiPrefs();
   updateStatusUI(currentStatus);
   renderLogs();
   renderRecordings(recordings);
+  renderSessionsDropdown(sessions);
+  if (loadedSessionId && currentStatus.state === 'idle') {
+    loadSession(loadedSessionId);
+  } else if (loadedSessionId) {
+    fetchRunningTranscript(loadedSessionId);
+  }
   drawTimeline();
   connectSSE();
 })();

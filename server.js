@@ -11,6 +11,11 @@ const {
   testLlmConnection,
 } = require('./src/llmConfig');
 const { WhisperService } = require('./src/whisperService');
+const { SessionStore } = require('./src/sessionStore');
+const {
+  buildRunningTranscript,
+  formatRunningTranscriptText,
+} = require('./src/runningTranscript');
 
 const PORT = Number(process.env.PORT) || 3000;
 const RECORDINGS_DIR = path.join(__dirname, 'recordings');
@@ -20,6 +25,16 @@ fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
 const app = express();
 const recorder = new AudioRecorder({ recordingsDir: RECORDINGS_DIR });
 const whisper = new WhisperService({ recordingsDir: RECORDINGS_DIR });
+const sessionStore = new SessionStore({ recordingsDir: RECORDINGS_DIR });
+
+function getAllSessions() {
+  return sessionStore.listAllSessions({ recorder, whisper });
+}
+
+function extractSessionIdFromFilename(filename) {
+  const m = /^rec_(\d{8}_\d{6}(?:_\d+)?)_/i.exec(filename || '');
+  return m ? m[1] : null;
+}
 
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
@@ -74,6 +89,7 @@ function listRecordings() {
 
       return {
         filename,
+        sessionId: extractSessionIdFromFilename(filename),
         type: isWav ? 'audio' : 'log',
         sizeBytes: stat.size,
         sizeFormatted: formatBytes(stat.size),
@@ -109,7 +125,10 @@ recorder.on('status', (status) => broadcast('status', status));
 recorder.on('log', (entry) => broadcast('log', entry));
 recorder.on('split', (entry) => broadcast('split', entry));
 recorder.on('logsCleared', () => broadcast('logsCleared', {}));
-recorder.on('recordingsChanged', () => broadcast('recordingsChanged', listRecordings()));
+recorder.on('recordingsChanged', () => {
+  broadcast('recordingsChanged', listRecordings());
+  broadcast('sessionsChanged', getAllSessions());
+});
 
 // Auto-transcribe each saved .wav piece after it closes if Whisper autoTranscribe is enabled
 recorder.on('partClosed', (partMeta) => {
@@ -146,10 +165,18 @@ whisper.on('transcript', (data) => {
   );
   broadcast('whisperTranscript', data);
   broadcast('recordingsChanged', listRecordings());
+  broadcast('sessionsChanged', getAllSessions());
 });
 whisper.on('transcriptError', (errData) => {
   recorder.logEvent('ERROR', `Whisper transcription failed for ${errData.filename}: ${errData.error}`);
   broadcast('whisperError', errData);
+});
+whisper.on('deviceFallback', (info) => {
+  recorder.logEvent(
+    'SETTINGS_UPDATED',
+    `GPU (${info.fromDevice}) failed for ${info.modelId} (${info.reason}) — automatically retrying ${info.filename} on CPU`,
+    info
+  );
 });
 
 // --- Views ---
@@ -168,6 +195,7 @@ app.get('/', async (_req, res) => {
     status: recorder.getStatus(),
     logs: recorder.getLogs(),
     recordings: listRecordings(),
+    sessions: getAllSessions(),
     llmConfig: sanitizeLlmConfigForClient(loadLlmConfig()),
     llmPresets: PROVIDER_PRESETS,
     whisperState: whisper.getState(),
@@ -207,6 +235,7 @@ app.get('/api/events', (req, res) => {
       status: recorder.getStatus(),
       logs: recorder.getLogs(),
       recordings: listRecordings(),
+      sessions: getAllSessions(),
       whisper: whisper.getState(),
     })}\n\n`
   );
@@ -227,6 +256,8 @@ app.post('/api/record/start', (req, res) => {
     const {
       deviceId,
       deviceName,
+      sessionId,
+      sessionName,
       maxFileSizeMb,
       quietThresholdDb,
       quietDurationMs,
@@ -234,16 +265,41 @@ app.post('/api/record/start', (req, res) => {
       channels,
     } = req.body || {};
 
+    let targetSession;
+    let startPartNumber = 0;
+    let priorParts = [];
+    let priorEvents = [];
+    let priorDurationMs = 0;
+
+    if (sessionId) {
+      targetSession = sessionStore.ensureSession(sessionId, { name: sessionName });
+      const existing = sessionStore.loadSessionData(targetSession.sessionId, { recorder, whisper });
+      startPartNumber = existing.maxPartNumber;
+      priorParts = existing.parts;
+      priorEvents = existing.logs;
+      priorDurationMs = existing.totalDurationMs;
+    } else {
+      targetSession = sessionStore.createSession({ name: sessionName });
+    }
+
     const status = recorder.start({
       deviceId,
       deviceName,
+      sessionId: targetSession.sessionId,
+      sessionName: targetSession.name,
+      startPartNumber,
+      priorParts,
+      priorEvents,
+      priorDurationMs,
       maxFileSizeMb,
       quietThresholdDb,
       quietDurationMs,
       sampleRate,
       channels,
     });
-    res.json({ ok: true, status });
+    sessionStore.touchSession(targetSession.sessionId);
+    broadcast('sessionsChanged', getAllSessions());
+    res.json({ ok: true, status, session: targetSession, sessions: getAllSessions() });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -386,6 +442,150 @@ app.get('/api/whisper/transcript/:filename', (req, res) => {
     return res.status(404).json({ ok: false, error: 'Transcript not found for this recording.' });
   }
   res.json({ ok: true, transcript });
+});
+
+// --- Session Management & Running Transcript Routes ---
+app.get('/api/sessions', (_req, res) => {
+  res.json({
+    ok: true,
+    sessions: getAllSessions(),
+  });
+});
+
+app.post('/api/sessions', (req, res) => {
+  try {
+    const { name, notes } = req.body || {};
+    const session = sessionStore.createSession({ name, notes });
+    const sessions = getAllSessions();
+    broadcast('sessionsChanged', sessions);
+    res.status(201).json({ ok: true, session, sessions });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/sessions/:sessionId', (req, res) => {
+  try {
+    const sessionData = sessionStore.loadSessionData(req.params.sessionId, { recorder, whisper });
+    const runningTranscript = buildRunningTranscript({
+      sessionId: sessionData.sessionId,
+      recordingsDir: RECORDINGS_DIR,
+      recorder,
+      whisper,
+      sessionStore,
+    });
+    const sessionRecordings = listRecordings().filter(
+      (r) => r.sessionId === sessionData.sessionId
+    );
+    res.json({
+      ok: true,
+      session: sessionData,
+      recordings: sessionRecordings,
+      runningTranscript,
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+function handleUpdateSession(req, res) {
+  try {
+    const { name, notes } = req.body || {};
+    const updated = sessionStore.updateSession(req.params.sessionId, { name, notes });
+    if (recorder.state !== 'idle' && recorder.sessionId === updated.sessionId) {
+      recorder.sessionName = updated.name;
+      broadcast('status', recorder.getStatus());
+    }
+    const sessions = getAllSessions();
+    broadcast('sessionsChanged', sessions);
+    res.json({ ok: true, session: updated, sessions });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+}
+
+app.patch('/api/sessions/:sessionId', handleUpdateSession);
+app.put('/api/sessions/:sessionId', handleUpdateSession);
+
+app.delete('/api/sessions/:sessionId', (req, res) => {
+  try {
+    const result = sessionStore.deleteSession(req.params.sessionId, { recorder });
+    const sessions = getAllSessions();
+    broadcast('recordingsChanged', listRecordings());
+    broadcast('sessionsChanged', sessions);
+    res.json({ ok: true, ...result, sessions });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/sessions/:sessionId/transcript', (req, res) => {
+  try {
+    const rt = buildRunningTranscript({
+      sessionId: req.params.sessionId,
+      recordingsDir: RECORDINGS_DIR,
+      recorder,
+      whisper,
+      sessionStore,
+    });
+
+    if (req.query.format === 'txt') {
+      const includeSplits = req.query.splits !== '0';
+      const includeLimitMarks = req.query.limits === '1';
+      const includeMarkers = req.query.markers !== '0';
+      const text = formatRunningTranscriptText(rt, {
+        includeSplits,
+        includeLimitMarks,
+        includeMarkers,
+      });
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      if (req.query.download === '1') {
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="rec_${rt.sessionId}_running_transcript.txt"`
+        );
+      }
+      return res.send(text);
+    }
+
+    if (req.query.download === '1') {
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="rec_${rt.sessionId}_running_transcript.json"`
+      );
+    }
+    res.json({ ok: true, runningTranscript: rt });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/sessions/:sessionId/transcribe-missing', (req, res) => {
+  try {
+    const rt = buildRunningTranscript({
+      sessionId: req.params.sessionId,
+      recordingsDir: RECORDINGS_DIR,
+      recorder,
+      whisper,
+      sessionStore,
+    });
+
+    const queued = [];
+    for (const filename of rt.untranscribedFiles) {
+      const r = whisper.enqueueTranscription(filename, { reason: 'batch_session' });
+      if (r.queued) queued.push(filename);
+    }
+
+    res.status(202).json({
+      ok: true,
+      sessionId: rt.sessionId,
+      queuedCount: queued.length,
+      queuedFiles: queued,
+      queue: whisper.getState().queue,
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
 });
 
 app.get('/api/recordings', (_req, res) => {
