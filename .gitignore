@@ -1,0 +1,4 @@
+node_modules/
+recordings/
+config/llm.config.json
+.env
