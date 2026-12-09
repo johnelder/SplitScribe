@@ -1,15 +1,39 @@
 const EventEmitter = require('events');
 const fs = require('fs');
 const path = require('path');
+const { Readable } = require('stream');
 const { Worker } = require('worker_threads');
 const {
   MODELS_DIR,
   LANGUAGES,
   loadWhisperConfig,
   saveWhisperConfig,
+  getModelDir,
   listModelsWithStatus,
   deleteDownloadedModel,
 } = require('./whisperConfig');
+
+const DTYPE_SUFFIX = {
+  fp32: '',
+  fp16: '_fp16',
+  q8: '_quantized',
+  q4: '_q4',
+};
+
+const METADATA_FILES = [
+  'config.json',
+  'generation_config.json',
+  'preprocessor_config.json',
+  'tokenizer.json',
+  'tokenizer_config.json',
+  'vocab.json',
+  'merges.txt',
+  'normalizer.json',
+  'added_tokens.json',
+  'special_tokens_map.json',
+];
+
+const WORKER_IDLE_UNLOAD_MS = 45 * 1000;
 
 function formatSrtTimestamp(seconds) {
   const safe = Math.max(0, Number(seconds) || 0);
@@ -30,6 +54,116 @@ function getTranscriptTxtPath(recordingsDir, wavFilename) {
   return path.join(recordingsDir, `${base}.transcript.txt`);
 }
 
+function isModelDtypeDownloaded(modelId, dtype = 'q8') {
+  const modelDir = getModelDir(modelId);
+  const suffix = DTYPE_SUFFIX[dtype] !== undefined ? DTYPE_SUFFIX[dtype] : '_quantized';
+  const required = [
+    path.join(modelDir, 'config.json'),
+    path.join(modelDir, 'tokenizer.json'),
+    path.join(modelDir, 'onnx', `encoder_model${suffix}.onnx`),
+    path.join(modelDir, 'onnx', `decoder_model_merged${suffix}.onnx`),
+  ];
+  return required.every((p) => fs.existsSync(p) && fs.statSync(p).size > 0);
+}
+
+/**
+ * Resolve the exact set of Whisper files to stream from Hugging Face for a model + dtype.
+ */
+async function resolveModelFiles(modelId, dtype = 'q8') {
+  const apiUrl = `https://huggingface.co/api/models/${modelId}?blobs=true`;
+  const res = await fetch(apiUrl);
+  if (!res.ok) {
+    throw new Error(`Could not fetch model manifest for ${modelId} (HTTP ${res.status})`);
+  }
+  const data = await res.json();
+  const siblings = Array.isArray(data.siblings) ? data.siblings : [];
+  const byName = new Map(siblings.map((s) => [s.rfilename, s]));
+
+  const suffix = DTYPE_SUFFIX[dtype] !== undefined ? DTYPE_SUFFIX[dtype] : '_quantized';
+  const wantedNames = [
+    ...METADATA_FILES,
+    `onnx/encoder_model${suffix}.onnx`,
+    `onnx/encoder_model${suffix}.onnx_data`,
+    `onnx/decoder_model_merged${suffix}.onnx`,
+    `onnx/decoder_model_merged${suffix}.onnx_data`,
+  ];
+
+  const files = [];
+  for (const name of wantedNames) {
+    const info = byName.get(name);
+    if (info) {
+      files.push({
+        rfilename: name,
+        size: Number(info.size || info.lfs?.size || 0),
+      });
+    }
+  }
+
+  const hasEncoder = files.some((f) => f.rfilename.startsWith('onnx/encoder_model'));
+  const hasDecoder = files.some((f) => f.rfilename.startsWith('onnx/decoder_model_merged'));
+  if (!hasEncoder || !hasDecoder) {
+    throw new Error(`Model ${modelId} does not contain ONNX weights for precision "${dtype}". Try q8 or fp32.`);
+  }
+
+  return files;
+}
+
+/**
+ * Stream a single file directly from Hugging Face to disk with minimal RAM usage.
+ */
+async function streamFileToDisk(url, destPath, { expectedSize = 0, onChunk } = {}) {
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+
+  // Skip download if file already exists with exact expected size
+  if (expectedSize > 0 && fs.existsSync(destPath)) {
+    const stat = fs.statSync(destPath);
+    if (stat.size === expectedSize) {
+      if (onChunk) onChunk(stat.size, stat.size, true);
+      return stat.size;
+    }
+  }
+
+  const res = await fetch(url, { redirect: 'follow' });
+  if (!res.ok || !res.body) {
+    throw new Error(`Failed downloading ${url} (HTTP ${res.status})`);
+  }
+
+  const totalBytes = Number(res.headers.get('content-length')) || expectedSize || 0;
+  const tmpPath = `${destPath}.part`;
+
+  const nodeReadable = Readable.fromWeb(res.body);
+  const writeStream = fs.createWriteStream(tmpPath);
+
+  let downloadedBytes = 0;
+
+  await new Promise((resolve, reject) => {
+    const cleanupAndReject = (err) => {
+      writeStream.destroy();
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch (_e) {
+        // ignore cleanup error
+      }
+      reject(err);
+    };
+
+    nodeReadable.on('data', (chunk) => {
+      downloadedBytes += chunk.length;
+      if (onChunk) onChunk(downloadedBytes, totalBytes, false);
+    });
+
+    nodeReadable.on('error', cleanupAndReject);
+    writeStream.on('error', cleanupAndReject);
+    writeStream.on('finish', resolve);
+
+    nodeReadable.pipe(writeStream);
+  });
+
+  fs.renameSync(tmpPath, destPath);
+  if (onChunk) onChunk(downloadedBytes, totalBytes || downloadedBytes, true);
+  return downloadedBytes;
+}
+
 class WhisperService extends EventEmitter {
   constructor({ recordingsDir }) {
     super();
@@ -37,6 +171,7 @@ class WhisperService extends EventEmitter {
     this.config = loadWhisperConfig();
 
     this.worker = null;
+    this.idleUnloadTimer = null;
     this.msgCounter = 0;
     this.pendingRpc = new Map();
 
@@ -56,7 +191,28 @@ class WhisperService extends EventEmitter {
     this.processingQueue = false;
   }
 
+  _clearIdleUnloadTimer() {
+    if (this.idleUnloadTimer) {
+      clearTimeout(this.idleUnloadTimer);
+      this.idleUnloadTimer = null;
+    }
+  }
+
+  _scheduleIdleUnload() {
+    this._clearIdleUnloadTimer();
+    if (!this.worker || this.activeJob || this.queue.length > 0) return;
+
+    // Terminate idle worker after inactivity so ONNX Runtime frees all native RAM
+    this.idleUnloadTimer = setTimeout(() => {
+      if (!this.activeJob && this.queue.length === 0 && this.worker) {
+        this.worker.terminate().catch(() => {});
+        this.worker = null;
+      }
+    }, WORKER_IDLE_UNLOAD_MS);
+  }
+
   _ensureWorker() {
+    this._clearIdleUnloadTimer();
     if (this.worker) return this.worker;
 
     fs.mkdirSync(MODELS_DIR, { recursive: true });
@@ -143,6 +299,10 @@ class WhisperService extends EventEmitter {
     return { ...this.config };
   }
 
+  /**
+   * Stream-download Whisper model files directly to disk without buffering in RAM
+   * or loading ONNX Runtime into memory.
+   */
   async downloadModel(modelId, options = {}) {
     if (this.downloadState.active) {
       throw new Error(`Already downloading ${this.downloadState.modelId}. Please wait.`);
@@ -154,12 +314,11 @@ class WhisperService extends EventEmitter {
     }
 
     const dtype = options.dtype || this.config.dtype || 'q8';
-    const device = options.device || this.config.device || 'cpu';
 
     this.downloadState = {
       active: true,
       modelId,
-      file: 'Initializing…',
+      file: 'Fetching file manifest…',
       progress: 0,
       overallPct: 0,
       status: 'downloading',
@@ -168,7 +327,51 @@ class WhisperService extends EventEmitter {
     this.emit('download', { ...this.downloadState });
 
     try {
-      await this._callWorker('download', { modelId, dtype, device });
+      const files = await resolveModelFiles(modelId, dtype);
+      const modelDir = getModelDir(modelId);
+      const grandTotal = files.reduce((acc, f) => acc + (f.size || 0), 0);
+
+      let completedBytesBeforeCurrent = 0;
+      let lastEmitAt = 0;
+
+      for (const fileInfo of files) {
+        const destPath = path.join(modelDir, ...fileInfo.rfilename.split('/'));
+        const fileUrl = `https://huggingface.co/${modelId}/resolve/main/${fileInfo.rfilename}`;
+
+        const emitProgress = (loaded, total, force) => {
+          const now = Date.now();
+          if (!force && now - lastEmitAt < 150) return;
+          lastEmitAt = now;
+
+          const filePct = total > 0 ? Math.min(100, Number(((loaded / total) * 100).toFixed(1))) : 0;
+          const overallLoaded = completedBytesBeforeCurrent + loaded;
+          const overallPct =
+            grandTotal > 0
+              ? Math.min(100, Math.round((overallLoaded / grandTotal) * 100))
+              : Math.round(filePct);
+
+          this.downloadState = {
+            active: true,
+            modelId,
+            file: fileInfo.rfilename,
+            progress: filePct,
+            loaded,
+            total,
+            overallPct,
+            status: 'downloading',
+            error: null,
+          };
+          this.emit('download', { ...this.downloadState });
+        };
+
+        emitProgress(0, fileInfo.size, true);
+        const written = await streamFileToDisk(fileUrl, destPath, {
+          expectedSize: fileInfo.size,
+          onChunk: emitProgress,
+        });
+        completedBytesBeforeCurrent += fileInfo.size || written;
+      }
+
       this.downloadState = {
         active: false,
         modelId,
@@ -180,6 +383,7 @@ class WhisperService extends EventEmitter {
       };
       this.emit('download', { ...this.downloadState });
       this.emit('models', listModelsWithStatus());
+
       return {
         ok: true,
         modelId,
@@ -208,7 +412,9 @@ class WhisperService extends EventEmitter {
       throw new Error('Cannot delete the model currently transcribing audio.');
     }
     if (this.worker) {
-      await this._callWorker('unload', {}).catch(() => {});
+      this._clearIdleUnloadTimer();
+      await this.worker.terminate().catch(() => {});
+      this.worker = null;
     }
     const models = deleteDownloadedModel(modelId);
     this.emit('models', models);
@@ -242,7 +448,6 @@ class WhisperService extends EventEmitter {
       throw new Error(`Recording file not found: ${safeName}`);
     }
 
-    // Avoid duplicate queueing of the same file
     const alreadyQueued =
       (this.activeJob && this.activeJob.filename === safeName) ||
       this.queue.some((j) => j.filename === safeName);
@@ -263,7 +468,11 @@ class WhisperService extends EventEmitter {
     this.emit('queue', this.getState().queue);
     this._processNext();
 
-    return { queued: true, job: { filename: safeName, reason, queuedAt: job.queuedAt }, queue: this.getState().queue };
+    return {
+      queued: true,
+      job: { filename: safeName, reason, queuedAt: job.queuedAt },
+      queue: this.getState().queue,
+    };
   }
 
   async _processNext() {
@@ -281,6 +490,11 @@ class WhisperService extends EventEmitter {
       this.emit('queue', this.getState().queue);
 
       try {
+        // Stream-download to disk first only if the selected model + precision isn't cached yet
+        if (!isModelDtypeDownloaded(job.config.modelId, job.config.dtype) && !this.downloadState.active) {
+          await this.downloadModel(job.config.modelId, { dtype: job.config.dtype });
+        }
+
         const result = await this._callWorker('transcribe', {
           filePath: job.filePath,
           filename: job.filename,
@@ -302,7 +516,6 @@ class WhisperService extends EventEmitter {
           createdAt: new Date().toISOString(),
         };
 
-        // Save structured JSON transcript and plain-text timestamped transcript
         const jsonPath = getTranscriptJsonPath(this.recordingsDir, job.filename);
         const txtPath = getTranscriptTxtPath(this.recordingsDir, job.filename);
         fs.writeFileSync(jsonPath, JSON.stringify(transcriptData, null, 2), 'utf8');
@@ -351,9 +564,11 @@ class WhisperService extends EventEmitter {
     }
 
     this.processingQueue = false;
+    this._scheduleIdleUnload();
   }
 
   async shutdown() {
+    this._clearIdleUnloadTimer();
     if (this.worker) {
       await this.worker.terminate().catch(() => {});
       this.worker = null;
