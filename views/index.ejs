@@ -1,9 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SplitScribe — 20 MB Quiet-Split Audio Recorder &amp; Transcriber</title>
+  <title>SplitScribe — Quiet-Split Audio Recorder &amp; Transcriber</title>
   <script>
     (function () {
       try {
@@ -11,11 +12,12 @@
         if (t === 'midnight' || t === 'amber' || t === 'daylight') {
           document.documentElement.setAttribute('data-theme', t);
         }
-      } catch (_e) {}
+      } catch (_e) { }
     })();
   </script>
   <link rel="stylesheet" href="/public/css/style.css" />
 </head>
+
 <body>
   <div class="app-shell">
     <header class="topbar">
@@ -23,7 +25,7 @@
         <div class="rec-dot" id="headerRecDot"></div>
         <div>
           <h1>SplitScribe</h1>
-          <p class="subtitle">Local Audio Capture &middot; 20 MB Auto-Split at Quiet Moments</p>
+          <p class="subtitle">Local Audio Capture &middot; Auto-Split at Quiet Moments</p>
         </div>
       </div>
       <div class="topbar-right">
@@ -33,9 +35,10 @@
         </button>
         <span class="conn-pill" id="sseStatus">Connecting…</span>
         <span class="state-badge state-<%= status.state %>" id="stateBadge">
-          <%= status.state === 'idle' ? 'IDLE' : status.state === 'waiting_for_quiet' ? 'WAITING FOR QUIET' : 'RECORDING' %>
+          <%= status.state==='idle' ? 'IDLE' : status.state==='waiting_for_quiet' ? 'WAITING FOR QUIET' : 'RECORDING' %>
         </span>
-        <button type="button" class="btn btn-theme-toggle" id="themeToggleBtn" title="Switch color theme (Midnight / Amber / Daylight)">
+        <button type="button" class="btn btn-theme-toggle" id="themeToggleBtn"
+          title="Switch color theme (Midnight / Amber / Daylight)">
           <span id="themeToggleLabel">◐ Midnight</span>
         </button>
       </div>
@@ -48,15 +51,16 @@
       <div class="session-bar-left">
         <span class="session-kicker">SESSION</span>
         <select id="sessionSelect" class="input session-select" aria-label="Active or Loaded Session">
-          <% if (!sessions || sessions.length === 0) { %>
+          <% if (!sessions || sessions.length===0) { %>
             <option value="">No sessions yet — click New Session</option>
-          <% } else { %>
-            <% sessions.forEach(function(s) { %>
-              <option value="<%= s.sessionId %>">
-                <%= s.name %><%= s.isActive ? ' (LIVE)' : '' %> — <%= s.partCount %> part<%= s.partCount === 1 ? '' : 's' %>
-              </option>
-            <% }); %>
-          <% } %>
+            <% } else { %>
+              <% sessions.forEach(function(s) { %>
+                <option value="<%= s.sessionId %>">
+                  <%= s.name %>
+                    <%= s.isActive ? ' (LIVE)' : '' %> — <%= s.partCount %> part<%= s.partCount===1 ? '' : 's' %>
+                </option>
+                <% }); %>
+                  <% } %>
         </select>
         <span class="session-meta-hint" id="sessionMetaHint"></span>
       </div>
@@ -76,7 +80,8 @@
             <span class="saved-pill" id="settingsSavedPill">Saved locally</span>
           </div>
           <div class="header-actions">
-            <button type="button" class="btn btn-ghost btn-sm" id="resetSettingsBtn" title="Reset recording settings to defaults">
+            <button type="button" class="btn btn-ghost btn-sm" id="resetSettingsBtn"
+              title="Reset recording settings to defaults">
               Reset
             </button>
             <button type="button" class="btn btn-ghost btn-sm" id="refreshDevicesBtn">
@@ -86,84 +91,97 @@
         </div>
 
         <% if (deviceError) { %>
-          <div class="inline-error">Device detection error: <%= deviceError %></div>
-        <% } %>
-
-        <div class="field">
-          <label for="deviceSelect">Local Input Device (<span id="deviceCount"><%= devices.length %></span> detected)</label>
-          <select id="deviceSelect" class="input">
-            <% if (devices.length === 0) { %>
-              <option value="">No recording devices detected</option>
-            <% } else { %>
-              <% devices.forEach(function(dev) { %>
-                <option value="<%= dev.id %>" data-name="<%= dev.name %>"><%= dev.name %></option>
-              <% }); %>
-            <% } %>
-          </select>
-        </div>
-
-        <div class="settings-grid">
-          <div class="field">
-            <label for="maxFileSizeMb">Max File Size (MB)</label>
-            <input type="number" id="maxFileSizeMb" class="input" value="<%= status.config.maxFileSizeMb %>" min="0.1" max="500" step="0.5" />
-            <span class="hint">Default: 20 MB before listening for quiet</span>
+          <div class="inline-error">Device detection error: <%= deviceError %>
           </div>
+          <% } %>
 
-          <div class="field">
-            <label for="quietThresholdDb">Quiet Threshold (dBFS) <strong id="quietThresholdVal"><%= status.config.quietThresholdDb %> dB</strong></label>
-            <input type="range" id="quietThresholdDb" class="slider" min="-70" max="-15" step="1" value="<%= status.config.quietThresholdDb %>" />
-            <span class="hint">Adjustable live while recording</span>
-          </div>
-
-          <div class="field">
-            <label for="quietDurationMs">Quiet Hold Duration (ms)</label>
-            <input type="number" id="quietDurationMs" class="input" value="<%= status.config.quietDurationMs %>" min="50" max="5000" step="50" />
-            <span class="hint">Continuous silence needed to split</span>
-          </div>
-
-          <div class="field">
-            <label for="sampleRate">Audio Format</label>
-            <div class="inline-selects">
-              <select id="sampleRate" class="input">
-                <option value="44100" <%= status.config.sampleRate === 44100 ? 'selected' : '' %>>44.1 kHz</option>
-                <option value="48000" <%= status.config.sampleRate === 48000 ? 'selected' : '' %>>48 kHz</option>
-                <option value="16000" <%= status.config.sampleRate === 16000 ? 'selected' : '' %>>16 kHz</option>
-              </select>
-              <select id="channels" class="input">
-                <option value="2" <%= status.config.channels === 2 ? 'selected' : '' %>>Stereo</option>
-                <option value="1" <%= status.config.channels === 1 ? 'selected' : '' %>>Mono</option>
+            <div class="field">
+              <label for="deviceSelect">Local Input Device (<span id="deviceCount">
+                  <%= devices.length %>
+                </span> detected)</label>
+              <select id="deviceSelect" class="input">
+                <% if (devices.length===0) { %>
+                  <option value="">No recording devices detected</option>
+                  <% } else { %>
+                    <% devices.forEach(function(dev) { %>
+                      <option value="<%= dev.id %>" data-name="<%= dev.name %>">
+                        <%= dev.name %>
+                      </option>
+                      <% }); %>
+                        <% } %>
               </select>
             </div>
-            <span class="hint">16-bit PCM WAV</span>
-          </div>
 
-          <div class="field field-full">
-            <label for="autoStopSeconds">Auto-Stop Recording After (seconds)</label>
-            <input type="number" id="autoStopSeconds" class="input" value="<%= status.config.autoStopSeconds || 0 %>" min="0" max="86400" step="1" />
-            <span class="hint">0 = off (manual stop) · stops automatically after X seconds · adjustable live while recording</span>
-          </div>
-        </div>
+            <div class="settings-grid">
+              <div class="field">
+                <label for="maxFileSizeMb">Max File Size (MB)</label>
+                <input type="number" id="maxFileSizeMb" class="input" value="<%= status.config.maxFileSizeMb %>"
+                  min="0.1" max="500" step="0.5" />
+                <span class="hint">Default: 20 MB before listening for quiet</span>
+              </div>
 
-        <div class="action-bar">
-          <button type="button" class="btn btn-record" id="startBtn">
-            ● Start Recording
-          </button>
-          <button type="button" class="btn btn-stop" id="stopBtn" disabled>
-            ■ Stop
-          </button>
-          <button type="button" class="btn btn-secondary" id="markerBtn" disabled title="Log a timestamped marker">
-            ⚑ Mark
-          </button>
-          <button type="button" class="btn btn-secondary" id="splitBtn" disabled title="Close current file and start next immediately">
-            ✂ Split Now
-          </button>
-        </div>
+              <div class="field">
+                <label for="quietThresholdDb">Quiet Threshold (dBFS) <strong id="quietThresholdVal">
+                    <%= status.config.quietThresholdDb %> dB
+                  </strong></label>
+                <input type="range" id="quietThresholdDb" class="slider" min="-70" max="-15" step="1"
+                  value="<%= status.config.quietThresholdDb %>" />
+                <span class="hint">Adjustable live while recording</span>
+              </div>
+
+              <div class="field">
+                <label for="quietDurationMs">Quiet Hold Duration (ms)</label>
+                <input type="number" id="quietDurationMs" class="input" value="<%= status.config.quietDurationMs %>"
+                  min="50" max="5000" step="50" />
+                <span class="hint">Continuous silence needed to split</span>
+              </div>
+
+              <div class="field">
+                <label for="sampleRate">Audio Format</label>
+                <div class="inline-selects">
+                  <select id="sampleRate" class="input">
+                    <option value="44100" <%=status.config.sampleRate===44100 ? 'selected' : '' %>>44.1 kHz</option>
+                    <option value="48000" <%=status.config.sampleRate===48000 ? 'selected' : '' %>>48 kHz</option>
+                    <option value="16000" <%=status.config.sampleRate===16000 ? 'selected' : '' %>>16 kHz</option>
+                  </select>
+                  <select id="channels" class="input">
+                    <option value="2" <%=status.config.channels===2 ? 'selected' : '' %>>Stereo</option>
+                    <option value="1" <%=status.config.channels===1 ? 'selected' : '' %>>Mono</option>
+                  </select>
+                </div>
+                <span class="hint">16-bit PCM WAV</span>
+              </div>
+
+              <div class="field field-full">
+                <label for="autoStopSeconds">Auto-Stop Recording After (seconds)</label>
+                <input type="number" id="autoStopSeconds" class="input"
+                  value="<%= status.config.autoStopSeconds || 0 %>" min="0" max="86400" step="1" />
+                <span class="hint">0 = off (manual stop) · stops automatically after X seconds · adjustable live while
+                  recording</span>
+              </div>
+            </div>
+
+            <div class="action-bar">
+              <button type="button" class="btn btn-record" id="startBtn">
+                ● Start Recording
+              </button>
+              <button type="button" class="btn btn-stop" id="stopBtn" disabled>
+                ■ Stop
+              </button>
+              <button type="button" class="btn btn-secondary" id="markerBtn" disabled title="Log a timestamped marker">
+                ⚑ Mark
+              </button>
+              <button type="button" class="btn btn-secondary" id="splitBtn" disabled
+                title="Close current file and start next immediately">
+                ✂ Split Now
+              </button>
+            </div>
       </section>
 
       <!-- Right Column: Live Monitor & File Size / Quiet Tracker -->
       <section class="card monitor-card">
         <div class="card-header">
-          <h2>2. Live Capture &amp; 20 MB Split Monitor</h2>
+          <h2>2. Live Capture &amp; Split Monitor</h2>
           <div class="header-actions">
             <span class="autostop-pill hidden mono" id="autoStopCountdown"></span>
             <span class="mono-tag" id="currentFilename">—</span>
@@ -228,7 +246,7 @@
           <div class="progress-header">
             <span>Live Level &amp; Split Markers Timeline</span>
             <span class="legend">
-              <span class="leg-item"><i class="leg-dot leg-limit"></i>20 MB Limit</span>
+              <span class="leg-item"><i class="leg-dot leg-limit"></i>Size Limit</span>
               <span class="leg-item"><i class="leg-dot leg-split"></i>Quiet Split</span>
               <span class="leg-item"><i class="leg-dot leg-marker"></i>Marker</span>
             </span>
@@ -243,10 +261,12 @@
       <div class="card-header">
         <div class="collapsible-title" data-toggle-section="section3">
           <div class="collapsible-heading-row">
-            <button type="button" class="collapse-chevron-btn" id="toggleSection3Btn" aria-expanded="true" aria-controls="section3Body" title="Collapse or expand section">▾</button>
+            <button type="button" class="collapse-chevron-btn" id="toggleSection3Btn" aria-expanded="true"
+              aria-controls="section3Body" title="Collapse or expand section">▾</button>
             <h2>3. Split Timing &amp; Event Log</h2>
           </div>
-          <p class="card-sub">Every 20 MB threshold crossing, quiet-moment file close/reopen, and marker is logged with wall-clock and session timing.</p>
+          <p class="card-sub">Every size threshold crossing, quiet-moment file close/reopen, and marker is logged with
+            wall-clock and session timing.</p>
         </div>
         <div class="log-controls">
           <label class="toggle-chip">
@@ -289,10 +309,12 @@
       <div class="card-header">
         <div class="collapsible-title" data-toggle-section="section4">
           <div class="collapsible-heading-row">
-            <button type="button" class="collapse-chevron-btn" id="toggleSection4Btn" aria-expanded="true" aria-controls="section4Body" title="Collapse or expand section">▾</button>
+            <button type="button" class="collapse-chevron-btn" id="toggleSection4Btn" aria-expanded="true"
+              aria-controls="section4Body" title="Collapse or expand section">▾</button>
             <h2>4. Saved Recording Segments &amp; Running Transcript</h2>
           </div>
-          <p class="card-sub">Switch between individual <code>.wav</code> pieces and the continuous session transcript with all split and manual time markers inline.</p>
+          <p class="card-sub">Switch between individual <code>.wav</code> pieces and the continuous session transcript
+            with all split and manual time markers inline.</p>
         </div>
         <div class="header-actions">
           <button type="button" class="btn btn-ghost btn-sm" id="openWhisperFromRecsBtn">⚙ Whisper Settings</button>
@@ -302,83 +324,88 @@
 
       <div id="section4Body" class="section-collapsible-body">
         <div class="tabs-bar" role="tablist" aria-label="Recordings and Running Transcript">
-        <button type="button" class="tab-btn active" id="tabBtnRecordings" role="tab" aria-selected="true" data-tab="recordings">
-          Recordings <span class="tab-badge" id="tabCountRecordings"><%= recordings.length %></span>
-        </button>
-        <button type="button" class="tab-btn" id="tabBtnTranscript" role="tab" aria-selected="false" data-tab="transcript">
-          Running Transcript <span class="tab-badge" id="tabCountTranscript">0</span>
-        </button>
-      </div>
-
-      <div id="whisperQueueBanner" class="whisper-queue-banner hidden"></div>
-
-      <!-- Tab 1: Individual Recordings -->
-      <div id="tabPanelRecordings" class="tab-panel" role="tabpanel">
-        <div class="recordings-filter-bar">
-          <label class="toggle-chip">
-            <input type="checkbox" id="recordingsSessionOnly" checked />
-            <span>Loaded session only (<span id="recordingsSessionLabel">All</span>)</span>
-          </label>
+          <button type="button" class="tab-btn active" id="tabBtnRecordings" role="tab" aria-selected="true"
+            data-tab="recordings">
+            Recordings <span class="tab-badge" id="tabCountRecordings">
+              <%= recordings.length %>
+            </span>
+          </button>
+          <button type="button" class="tab-btn" id="tabBtnTranscript" role="tab" aria-selected="false"
+            data-tab="transcript">
+            Running Transcript <span class="tab-badge" id="tabCountTranscript">0</span>
+          </button>
         </div>
-        <div id="recordingsList" class="recordings-list">
-          <% if (recordings.length === 0) { %>
-            <div class="empty-state">No recordings saved yet.</div>
-          <% } %>
-        </div>
-      </div>
 
-      <!-- Tab 2: Running Transcript with Marked Times -->
-      <div id="tabPanelTranscript" class="tab-panel hidden" role="tabpanel">
-        <div class="rt-toolbar">
-          <div class="rt-session-group">
-            <label for="rtSessionSelect" class="rt-label">Session:</label>
-            <select id="rtSessionSelect" class="input rt-select">
-              <% if (!sessions || sessions.length === 0) { %>
-                <option value="">No sessions yet</option>
-              <% } else { %>
-                <% sessions.forEach(function(s) { %>
-                  <option value="<%= s.sessionId %>">
-                    <%= s.name %><%= s.isActive ? ' (LIVE)' : '' %> — <%= s.transcribedCount %>/<%= s.partCount %> transcribed
-                  </option>
-                <% }); %>
+        <div id="whisperQueueBanner" class="whisper-queue-banner hidden"></div>
+
+        <!-- Tab 1: Individual Recordings -->
+        <div id="tabPanelRecordings" class="tab-panel" role="tabpanel">
+          <div class="recordings-filter-bar">
+            <label class="toggle-chip">
+              <input type="checkbox" id="recordingsSessionOnly" checked />
+              <span>Loaded session only (<span id="recordingsSessionLabel">All</span>)</span>
+            </label>
+          </div>
+          <div id="recordingsList" class="recordings-list">
+            <% if (recordings.length===0) { %>
+              <div class="empty-state">No recordings saved yet.</div>
               <% } %>
-            </select>
-            <button type="button" class="btn btn-primary btn-sm" id="rtTranscribeMissingBtn" disabled>
-              Transcribe Missing Parts
-            </button>
           </div>
-          <div class="rt-export-group">
-            <div class="segmented-control" role="group" aria-label="Transcript view style">
-              <button type="button" class="seg-btn active" id="rtViewDocBtn" data-rt-view="document">Document</button>
-              <button type="button" class="seg-btn" id="rtViewTimelineBtn" data-rt-view="timeline">Timeline</button>
+        </div>
+
+        <!-- Tab 2: Running Transcript with Marked Times -->
+        <div id="tabPanelTranscript" class="tab-panel hidden" role="tabpanel">
+          <div class="rt-toolbar">
+            <div class="rt-session-group">
+              <label for="rtSessionSelect" class="rt-label">Session:</label>
+              <select id="rtSessionSelect" class="input rt-select">
+                <% if (!sessions || sessions.length===0) { %>
+                  <option value="">No sessions yet</option>
+                  <% } else { %>
+                    <% sessions.forEach(function(s) { %>
+                      <option value="<%= s.sessionId %>">
+                        <%= s.name %>
+                          <%= s.isActive ? ' (LIVE)' : '' %> — <%= s.transcribedCount %>/<%= s.partCount %> transcribed
+                      </option>
+                      <% }); %>
+                        <% } %>
+              </select>
+              <button type="button" class="btn btn-primary btn-sm" id="rtTranscribeMissingBtn" disabled>
+                Transcribe Missing Parts
+              </button>
             </div>
-            <button type="button" class="btn btn-primary btn-sm" id="rtCopyBtn">Copy Document</button>
-            <a class="btn btn-ghost btn-sm" id="rtDownloadTxtBtn" href="#">Download .txt</a>
-            <a class="btn btn-ghost btn-sm" id="rtDownloadJsonBtn" href="#">Download .json</a>
+            <div class="rt-export-group">
+              <div class="segmented-control" role="group" aria-label="Transcript view style">
+                <button type="button" class="seg-btn active" id="rtViewDocBtn" data-rt-view="document">Document</button>
+                <button type="button" class="seg-btn" id="rtViewTimelineBtn" data-rt-view="timeline">Timeline</button>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="rtCopyBtn">Copy Document</button>
+              <a class="btn btn-ghost btn-sm" id="rtDownloadTxtBtn" href="#">Download .txt</a>
+              <a class="btn btn-ghost btn-sm" id="rtDownloadJsonBtn" href="#">Download .json</a>
+            </div>
           </div>
-        </div>
 
-        <div class="rt-filters">
-          <label class="toggle-chip">
-            <input type="checkbox" id="rtShowMarkers" checked />
-            <span>Manual Markers</span>
-          </label>
-          <label class="toggle-chip">
-            <input type="checkbox" id="rtShowSplits" checked />
-            <span>Quiet / Manual Splits</span>
-          </label>
-          <label class="toggle-chip">
-            <input type="checkbox" id="rtShowLimits" />
-            <span>20 MB Limit Marks</span>
-          </label>
-          <label class="toggle-chip">
-            <input type="checkbox" id="rtShowGaps" checked />
-            <span>Untranscribed Parts</span>
-          </label>
-        </div>
+          <div class="rt-filters">
+            <label class="toggle-chip">
+              <input type="checkbox" id="rtShowMarkers" checked />
+              <span>Manual Markers</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="rtShowSplits" checked />
+              <span>Quiet / Manual Splits</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="rtShowLimits" />
+              <span>Size Limit Marks</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="rtShowGaps" checked />
+              <span>Untranscribed Parts</span>
+            </label>
+          </div>
 
-        <div id="rtSummaryStrip" class="rt-summary hidden"></div>
-        <div id="rtSpeakersBar" class="rt-speakers-bar hidden"></div>
+          <div id="rtSummaryStrip" class="rt-summary hidden"></div>
+          <div id="rtSpeakersBar" class="rt-speakers-bar hidden"></div>
           <div id="runningTranscriptBody" class="rt-stream">
             <div class="empty-state">Select a session to view its running transcript and marked times.</div>
           </div>
@@ -392,7 +419,8 @@
         <summary class="llm-summary">
           <div class="llm-summary-left">
             <h2>5. LLM API Configuration (Local / External)</h2>
-            <p class="card-sub">Configure a local server (LM Studio, Ollama) or external provider (Gemini, OpenAI-compatible) for future transcription &amp; analysis workflows.</p>
+            <p class="card-sub">Configure a local server (LM Studio, Ollama) or external provider (Gemini,
+              OpenAI-compatible) for future transcription &amp; analysis workflows.</p>
           </div>
           <div class="llm-summary-right">
             <span class="conn-pill" id="llmSummaryBadge">
@@ -405,7 +433,7 @@
         <div class="llm-body">
           <div class="llm-top-row">
             <label class="toggle-chip">
-              <input type="checkbox" id="llmEnabled" <%= llmConfig.enabled ? 'checked' : '' %> />
+              <input type="checkbox" id="llmEnabled" <%=llmConfig.enabled ? 'checked' : '' %> />
               <span>Enable LLM Integration</span>
             </label>
             <span class="saved-pill" id="llmSavedPill">Saved locally</span>
@@ -416,45 +444,56 @@
               <label for="llmProvider">Provider Preset</label>
               <select id="llmProvider" class="input">
                 <% Object.entries(llmPresets).forEach(function([key, preset]) { %>
-                  <option value="<%= key %>" <%= llmConfig.provider === key ? 'selected' : '' %>><%= preset.label %></option>
-                <% }); %>
+                  <option value="<%= key %>" <%=llmConfig.provider===key ? 'selected' : '' %>><%= preset.label %>
+                  </option>
+                  <% }); %>
               </select>
-              <span class="hint" id="llmModeHint">Mode: <%= llmConfig.mode === 'local' ? 'Local endpoint' : 'External cloud API' %></span>
+              <span class="hint" id="llmModeHint">Mode: <%= llmConfig.mode==='local' ? 'Local endpoint'
+                  : 'External cloud API' %></span>
             </div>
 
             <div class="field">
               <label for="llmBaseUrl">API Base URL</label>
-              <input type="url" id="llmBaseUrl" class="input mono" value="<%= llmConfig.baseUrl %>" placeholder="http://localhost:1234/v1" />
+              <input type="url" id="llmBaseUrl" class="input mono" value="<%= llmConfig.baseUrl %>"
+                placeholder="http://localhost:1234/v1" />
               <span class="hint">e.g. LM Studio, Ollama, or Gemini API base URL</span>
             </div>
 
             <div class="field">
               <label for="llmModel">Model Name</label>
-              <input type="text" id="llmModel" class="input mono" list="llmModelsList" value="<%= llmConfig.model %>" placeholder="gemini-2.5-flash or local model id" />
+              <input type="text" id="llmModel" class="input mono" list="llmModelsList" value="<%= llmConfig.model %>"
+                placeholder="gemini-2.5-flash or local model id" />
               <datalist id="llmModelsList"></datalist>
               <span class="hint">Click "Test Connection" to auto-populate available models</span>
             </div>
 
             <div class="field">
               <label for="llmApiKey">
-                <span>API Key <span id="llmKeyStatus" class="hint"><%= llmConfig.hasApiKey ? '(stored on server: ' + llmConfig.apiKeyPreview + ')' : '(optional for local)' %></span></span>
+                <span>API Key <span id="llmKeyStatus" class="hint">
+                    <%= llmConfig.hasApiKey ? '(stored on server: ' + llmConfig.apiKeyPreview + ')'
+                      : '(optional for local)' %>
+                  </span></span>
               </label>
               <div class="key-input-row">
-                <input type="password" id="llmApiKey" class="input mono" value="" autocomplete="off" placeholder="<%= llmConfig.hasApiKey ? 'Leave blank to keep saved server key' : 'Enter API key (e.g. Gemini API key)' %>" />
+                <input type="password" id="llmApiKey" class="input mono" value="" autocomplete="off"
+                  placeholder="<%= llmConfig.hasApiKey ? 'Leave blank to keep saved server key' : 'Enter API key (e.g. Gemini API key)' %>" />
                 <button type="button" class="btn btn-ghost btn-sm" id="toggleLlmKeyBtn">Show</button>
               </div>
-              <span class="hint">Stored in browser localStorage and server <code>config/llm.config.json</code> (gitignored)</span>
+              <span class="hint">Stored in browser localStorage and server <code>config/llm.config.json</code>
+                (gitignored)</span>
             </div>
 
             <div class="field">
               <label for="llmTemperature">Temperature</label>
-              <input type="number" id="llmTemperature" class="input" value="<%= llmConfig.temperature %>" min="0" max="2" step="0.1" />
+              <input type="number" id="llmTemperature" class="input" value="<%= llmConfig.temperature %>" min="0"
+                max="2" step="0.1" />
               <span class="hint">0.0 = deterministic, 1.0 = creative</span>
             </div>
 
             <div class="field field-full">
               <label for="llmSystemPrompt">Default System Prompt (Optional)</label>
-              <textarea id="llmSystemPrompt" class="input textarea" rows="2" placeholder="Optional instructions for summarizing or labeling recorded audio segments later..."><%= llmConfig.systemPrompt %></textarea>
+              <textarea id="llmSystemPrompt" class="input textarea" rows="2"
+                placeholder="Optional instructions for summarizing or labeling recorded audio segments later..."><%= llmConfig.systemPrompt %></textarea>
             </div>
           </div>
 
@@ -471,7 +510,8 @@
   </div>
 
   <!-- Create / Rename Session Modal -->
-  <div id="sessionEditModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sessionEditModalTitle">
+  <div id="sessionEditModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="sessionEditModalTitle">
     <div class="modal-dialog">
       <div class="modal-header">
         <h2 id="sessionEditModalTitle">New Recording Session</h2>
@@ -481,11 +521,13 @@
         <div class="modal-body">
           <div class="field">
             <label for="sessionNameInput">Session Name</label>
-            <input type="text" id="sessionNameInput" class="input" maxlength="120" required placeholder="e.g. Client Call — Dec 9, Podcast Ep 12..." />
+            <input type="text" id="sessionNameInput" class="input" maxlength="120" required
+              placeholder="e.g. Client Call — Dec 9, Podcast Ep 12..." />
           </div>
           <div class="field">
             <label for="sessionNotesInput">Notes (Optional)</label>
-            <textarea id="sessionNotesInput" class="input textarea" rows="3" maxlength="500" placeholder="Optional context, participants, or topic notes..."></textarea>
+            <textarea id="sessionNotesInput" class="input textarea" rows="3" maxlength="500"
+              placeholder="Optional context, participants, or topic notes..."></textarea>
           </div>
         </div>
         <div class="modal-footer">
@@ -497,12 +539,14 @@
   </div>
 
   <!-- Browse Past Sessions Modal -->
-  <div id="sessionsBrowserModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sessionsBrowserTitle">
+  <div id="sessionsBrowserModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="sessionsBrowserTitle">
     <div class="modal-dialog modal-lg">
       <div class="modal-header">
         <div>
           <h2 id="sessionsBrowserTitle">Past &amp; Active Sessions</h2>
-          <p class="card-sub">Load any past session to view its timing log, recordings, and running transcript, or continue recording new parts into it.</p>
+          <p class="card-sub">Load any past session to view its timing log, recordings, and running transcript, or
+            continue recording new parts into it.</p>
         </div>
         <button type="button" class="modal-close" id="closeSessionsBrowserBtn" aria-label="Close">✕</button>
       </div>
@@ -517,7 +561,8 @@
   </div>
 
   <!-- Whisper AI Settings Modal -->
-  <div id="whisperModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="whisperModalTitle">
+  <div id="whisperModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="whisperModalTitle">
     <div class="modal-dialog modal-lg">
       <div class="modal-header">
         <div class="header-title-group">
@@ -539,16 +584,18 @@
         </div>
 
         <div class="whisper-info-tip">
-          <strong>Piece-by-piece processing:</strong> Whisper runs in an isolated background process on each saved 20 MB quiet-split WAV file so live recording never drops frames and sentences aren't cut mid-word.
+          <strong>Piece-by-piece processing:</strong> Whisper runs in an isolated background process on each saved
+          quiet-split WAV file so live recording never drops frames and sentences aren't cut mid-word.
         </div>
 
         <div class="whisper-toggles-row">
           <label class="toggle-chip">
-            <input type="checkbox" id="whisperEnabled" <%= whisperState.config.enabled ? 'checked' : '' %> />
+            <input type="checkbox" id="whisperEnabled" <%=whisperState.config.enabled ? 'checked' : '' %> />
             <span>Enable Whisper AI</span>
           </label>
           <label class="toggle-chip">
-            <input type="checkbox" id="whisperAutoTranscribe" <%= whisperState.config.autoTranscribe ? 'checked' : '' %> />
+            <input type="checkbox" id="whisperAutoTranscribe" <%=whisperState.config.autoTranscribe ? 'checked' : '' %>
+            />
             <span>Auto-transcribe saved pieces on split / stop</span>
           </label>
         </div>
@@ -579,37 +626,51 @@
             <div class="field">
               <label for="whisperDevice">Compute Device / Backend</label>
               <select id="whisperDevice" class="input">
-                <option value="auto" <%= whisperState.config.device === 'auto' ? 'selected' : '' %>>Auto-detect (Recommended — selects Native CUDA on RTX)</option>
-                <option value="cuda" <%= whisperState.config.device === 'cuda' ? 'selected' : '' %>>Native CUDA — faster-whisper (RTX Tensor Cores + Batched)</option>
-                <option value="webgpu" <%= whisperState.config.device === 'webgpu' ? 'selected' : '' %>>WebGPU GPU — ONNX</option>
-                <option value="cpu" <%= whisperState.config.device === 'cpu' ? 'selected' : '' %>>CPU — ONNX</option>
-                <option value="dml" <%= whisperState.config.device === 'dml' ? 'selected' : '' %>>DirectML GPU — ONNX (Experimental)</option>
+                <option value="auto" <%=whisperState.config.device==='auto' ? 'selected' : '' %>>Auto-detect
+                  (Recommended — selects Native CUDA on RTX)</option>
+                <option value="cuda" <%=whisperState.config.device==='cuda' ? 'selected' : '' %>>Native CUDA —
+                  faster-whisper (RTX Tensor Cores + Batched)</option>
+                <option value="webgpu" <%=whisperState.config.device==='webgpu' ? 'selected' : '' %>>WebGPU GPU — ONNX
+                </option>
+                <option value="cpu" <%=whisperState.config.device==='cpu' ? 'selected' : '' %>>CPU — ONNX</option>
+                <option value="dml" <%=whisperState.config.device==='dml' ? 'selected' : '' %>>DirectML GPU — ONNX
+                  (Experimental)</option>
               </select>
             </div>
 
             <div class="field" id="cudaComputeField">
               <label for="whisperCudaComputeType">CUDA Tensor Core Precision</label>
               <select id="whisperCudaComputeType" class="input">
-                <option value="float16" <%= (whisperState.config.cudaComputeType || 'float16') === 'float16' ? 'selected' : '' %>>float16 — Native Tensor Cores (Recommended)</option>
-                <option value="int8_float16" <%= whisperState.config.cudaComputeType === 'int8_float16' ? 'selected' : '' %>>int8_float16 — Lower VRAM Tensor Core Hybrid</option>
-                <option value="int8" <%= whisperState.config.cudaComputeType === 'int8' ? 'selected' : '' %>>int8 — Smallest VRAM</option>
+                <option value="float16" <%=(whisperState.config.cudaComputeType || 'float16' )==='float16' ? 'selected'
+                  : '' %>>float16 — Native Tensor Cores (Recommended)</option>
+                <option value="int8_float16" <%=whisperState.config.cudaComputeType==='int8_float16' ? 'selected' : ''
+                  %>>int8_float16 — Lower VRAM Tensor Core Hybrid</option>
+                <option value="int8" <%=whisperState.config.cudaComputeType==='int8' ? 'selected' : '' %>>int8 —
+                  Smallest VRAM</option>
               </select>
               <span class="hint">Used by Native CUDA faster-whisper (CTranslate2)</span>
             </div>
 
             <div class="field" id="cudaBatchField">
-              <label for="whisperBatchSize">Batched Inference Size <strong id="whisperBatchVal"><%= whisperState.config.batchSize || 16 %></strong></label>
-              <input type="range" id="whisperBatchSize" class="slider" min="1" max="32" step="1" value="<%= whisperState.config.batchSize || 16 %>" />
+              <label for="whisperBatchSize">Batched Inference Size <strong id="whisperBatchVal">
+                  <%= whisperState.config.batchSize || 16 %>
+                </strong></label>
+              <input type="range" id="whisperBatchSize" class="slider" min="1" max="32" step="1"
+                value="<%= whisperState.config.batchSize || 16 %>" />
               <span class="hint">8–16 recommended: runs parallel 30s chunks simultaneously on RTX GPU</span>
             </div>
 
             <div class="field" id="onnxDtypeField">
               <label for="whisperDtype">ONNX Quantization (CPU/WebGPU fallback)</label>
               <select id="whisperDtype" class="input">
-                <option value="q8" <%= whisperState.config.dtype === 'q8' ? 'selected' : '' %>>q8 — 8-bit Quantized (Recommended)</option>
-                <option value="q4" <%= whisperState.config.dtype === 'q4' ? 'selected' : '' %>>q4 — 4-bit Compact (Smallest RAM)</option>
-                <option value="fp32" <%= whisperState.config.dtype === 'fp32' ? 'selected' : '' %>>fp32 — Full Precision (Largest)</option>
-                <option value="fp16" <%= whisperState.config.dtype === 'fp16' ? 'selected' : '' %>>fp16 — Half Precision (Some ONNX exports unsupported in ORT 1.30)</option>
+                <option value="q8" <%=whisperState.config.dtype==='q8' ? 'selected' : '' %>>q8 — 8-bit Quantized
+                  (Recommended)</option>
+                <option value="q4" <%=whisperState.config.dtype==='q4' ? 'selected' : '' %>>q4 — 4-bit Compact (Smallest
+                  RAM)</option>
+                <option value="fp32" <%=whisperState.config.dtype==='fp32' ? 'selected' : '' %>>fp32 — Full Precision
+                  (Largest)</option>
+                <option value="fp16" <%=whisperState.config.dtype==='fp16' ? 'selected' : '' %>>fp16 — Half Precision
+                  (Some ONNX exports unsupported in ORT 1.30)</option>
               </select>
             </div>
 
@@ -617,8 +678,10 @@
               <label for="whisperLanguage">Language</label>
               <select id="whisperLanguage" class="input">
                 <% whisperState.languages.forEach(function(lang) { %>
-                  <option value="<%= lang.code %>" <%= whisperState.config.language === lang.code ? 'selected' : '' %>><%= lang.label %></option>
-                <% }); %>
+                  <option value="<%= lang.code %>" <%=whisperState.config.language===lang.code ? 'selected' : '' %>><%=
+                      lang.label %>
+                  </option>
+                  <% }); %>
               </select>
               <span class="hint" id="whisperLangHint">Auto-detect works on multilingual models</span>
             </div>
@@ -626,25 +689,30 @@
             <div class="field">
               <label for="whisperTask">Task</label>
               <select id="whisperTask" class="input">
-                <option value="transcribe" <%= whisperState.config.task === 'transcribe' ? 'selected' : '' %>>Transcribe (original language)</option>
-                <option value="translate" <%= whisperState.config.task === 'translate' ? 'selected' : '' %>>Translate to English</option>
+                <option value="transcribe" <%=whisperState.config.task==='transcribe' ? 'selected' : '' %>>Transcribe
+                  (original language)</option>
+                <option value="translate" <%=whisperState.config.task==='translate' ? 'selected' : '' %>>Translate to
+                  English</option>
               </select>
             </div>
 
             <div class="field">
               <label for="whisperChunkLength">Chunk Length (seconds)</label>
-              <input type="number" id="whisperChunkLength" class="input" min="10" max="30" step="1" value="<%= whisperState.config.chunkLengthS %>" />
+              <input type="number" id="whisperChunkLength" class="input" min="10" max="30" step="1"
+                value="<%= whisperState.config.chunkLengthS %>" />
             </div>
 
             <div class="field">
               <label for="whisperStrideLength">Overlap Stride (seconds)</label>
-              <input type="number" id="whisperStrideLength" class="input" min="0" max="15" step="1" value="<%= whisperState.config.strideLengthS %>" />
+              <input type="number" id="whisperStrideLength" class="input" min="0" max="15" step="1"
+                value="<%= whisperState.config.strideLengthS %>" />
             </div>
           </div>
 
           <div class="whisper-checkbox-row">
             <label class="toggle-chip">
-              <input type="checkbox" id="whisperReturnTimestamps" <%= whisperState.config.returnTimestamps ? 'checked' : '' %> />
+              <input type="checkbox" id="whisperReturnTimestamps" <%=whisperState.config.returnTimestamps ? 'checked'
+                : '' %> />
               <span>Include segment timestamps</span>
             </label>
           </div>
@@ -663,7 +731,8 @@
                 <span>Pyannote 3.0 Segmentation + NeMo TitaNet Embeddings</span>
                 <span class="model-tag" id="diarModelBadge">Checking…</span>
               </div>
-              <div class="model-desc">Labels each spoken segment as <code>SPEAKER_00</code>, <code>SPEAKER_01</code>, etc. Click any speaker label in the Running Transcript to assign real names.</div>
+              <div class="model-desc">Labels each spoken segment as <code>SPEAKER_00</code>, <code>SPEAKER_01</code>,
+                etc. Click any speaker label in the Running Transcript to assign real names.</div>
             </div>
             <div class="model-row-actions">
               <button type="button" class="btn btn-primary btn-sm" id="downloadDiarBtn">Download (~42 MB)</button>
@@ -682,7 +751,8 @@
 
           <div class="whisper-toggles-row">
             <label class="toggle-chip">
-              <input type="checkbox" id="diarizationEnabled" <%= whisperState.config.diarizationEnabled ? 'checked' : '' %> />
+              <input type="checkbox" id="diarizationEnabled" <%=whisperState.config.diarizationEnabled ? 'checked' : ''
+                %> />
               <span>Enable Speaker Diarization during transcription</span>
             </label>
           </div>
@@ -691,18 +761,27 @@
             <div class="field">
               <label for="diarizationNumSpeakers">Number of Speakers</label>
               <select id="diarizationNumSpeakers" class="input">
-                <option value="0" <%= (whisperState.config.diarizationNumSpeakers || 0) === 0 ? 'selected' : '' %>>Auto-detect speakers</option>
-                <option value="2" <%= whisperState.config.diarizationNumSpeakers === 2 ? 'selected' : '' %>>2 speakers</option>
-                <option value="3" <%= whisperState.config.diarizationNumSpeakers === 3 ? 'selected' : '' %>>3 speakers</option>
-                <option value="4" <%= whisperState.config.diarizationNumSpeakers === 4 ? 'selected' : '' %>>4 speakers</option>
-                <option value="5" <%= whisperState.config.diarizationNumSpeakers === 5 ? 'selected' : '' %>>5 speakers</option>
-                <option value="6" <%= whisperState.config.diarizationNumSpeakers === 6 ? 'selected' : '' %>>6 speakers</option>
+                <option value="0" <%=(whisperState.config.diarizationNumSpeakers || 0)===0 ? 'selected' : '' %>
+                  >Auto-detect speakers</option>
+                <option value="2" <%=whisperState.config.diarizationNumSpeakers===2 ? 'selected' : '' %>>2 speakers
+                </option>
+                <option value="3" <%=whisperState.config.diarizationNumSpeakers===3 ? 'selected' : '' %>>3 speakers
+                </option>
+                <option value="4" <%=whisperState.config.diarizationNumSpeakers===4 ? 'selected' : '' %>>4 speakers
+                </option>
+                <option value="5" <%=whisperState.config.diarizationNumSpeakers===5 ? 'selected' : '' %>>5 speakers
+                </option>
+                <option value="6" <%=whisperState.config.diarizationNumSpeakers===6 ? 'selected' : '' %>>6 speakers
+                </option>
               </select>
             </div>
 
             <div class="field">
-              <label for="diarizationThreshold">Clustering Threshold <strong id="diarThresholdVal"><%= whisperState.config.diarizationThreshold ?? 0.5 %></strong></label>
-              <input type="range" id="diarizationThreshold" class="slider" min="0.2" max="0.9" step="0.05" value="<%= whisperState.config.diarizationThreshold ?? 0.5 %>" />
+              <label for="diarizationThreshold">Clustering Threshold <strong id="diarThresholdVal">
+                  <%= whisperState.config.diarizationThreshold ?? 0.5 %>
+                </strong></label>
+              <input type="range" id="diarizationThreshold" class="slider" min="0.2" max="0.9" step="0.05"
+                value="<%= whisperState.config.diarizationThreshold ?? 0.5 %>" />
               <span class="hint">Lower = more sensitive to voice changes · Higher = merges similar voices</span>
             </div>
           </div>
@@ -717,7 +796,8 @@
   </div>
 
   <!-- Transcript Viewer Modal -->
-  <div id="transcriptModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="transcriptModalTitle">
+  <div id="transcriptModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="transcriptModalTitle">
     <div class="modal-dialog modal-lg">
       <div class="modal-header">
         <div>
@@ -742,8 +822,9 @@
   </div>
 
   <script>
-    window.__INITIAL_STATE__ = <%- JSON.stringify({ status, logs, recordings, sessions, llmConfig, llmPresets, whisperState }).replace(/</g, '\\u003c') %>;
+    window.__INITIAL_STATE__ = <% - JSON.stringify({ status, logs, recordings, sessions, llmConfig, llmPresets, whisperState }).replace(/</g, '\\u003c') %>;
   </script>
   <script src="/public/js/app.js"></script>
 </body>
+
 </html>

@@ -1,7 +1,7 @@
 {
   "name": "splitscribe",
   "version": "1.0.0",
-  "description": "SplitScribe — Node.js/Express + EJS audio recorder with 20 MB quiet-moment splitting, session management, local Whisper AI (CUDA/ONNX), and speaker diarization.",
+  "description": "SplitScribe — Node.js/Express + EJS audio recorder with quiet-moment splitting, session management, local Whisper AI (CUDA/ONNX), and speaker diarization.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

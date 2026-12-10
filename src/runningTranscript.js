@@ -543,7 +543,7 @@ function formatRunningTranscriptDocumentText(
 
   const labelMap = {
     MARKER: 'Marked Time',
-    SIZE_LIMIT_REACHED: '20 MB Limit',
+    SIZE_LIMIT_REACHED: 'Size Limit',
     QUIET_SPLIT: 'Quiet Split',
     MANUAL_SPLIT: 'Manual Split',
   };

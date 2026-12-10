@@ -923,8 +923,8 @@
     const onlySplits = splitsOnlyFilter.checked;
     const visible = onlySplits
       ? allLogs.filter((e) =>
-          ['SIZE_LIMIT_REACHED', 'QUIET_SPLIT', 'MANUAL_SPLIT', 'MARKER'].includes(e.type)
-        )
+        ['SIZE_LIMIT_REACHED', 'QUIET_SPLIT', 'MANUAL_SPLIT', 'MARKER'].includes(e.type)
+      )
       : allLogs;
 
     if (visible.length === 0) {
@@ -976,11 +976,10 @@
       tabCountRecordings.textContent = String(visibleRecordings.length);
     }
     if (visibleRecordings.length === 0) {
-      recordingsListEl.innerHTML = `<div class="empty-state">${
-        filterBySession
+      recordingsListEl.innerHTML = `<div class="empty-state">${filterBySession
           ? 'No recordings in this session yet. Click Start Recording to capture Part #1.'
           : 'No recordings saved yet.'
-      }</div>`;
+        }</div>`;
       return;
     }
 
@@ -1022,18 +1021,16 @@
               <span class="rec-sub">${escapeHtml(rec.sizeFormatted)} · ${escapeHtml(rec.durationFormatted)} · ${escapeHtml(formatTag)}${rec.hasTranscript ? ' · ✓ Transcribed' : ''}</span>
             </div>
             <div class="rec-actions">
-              ${
-                isAudio && !rec.isActive
-                  ? `<audio controls preload="none" src="${escapeHtml(rec.url)}"></audio>`
-                  : ''
-              }
+              ${isAudio && !rec.isActive
+            ? `<audio controls preload="none" src="${escapeHtml(rec.url)}"></audio>`
+            : ''
+          }
               ${whisperButtonsHtml}
-              ${
-                !rec.isActive
-                  ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(rec.url)}" download="${escapeHtml(rec.filename)}">Download</a>
+              ${!rec.isActive
+            ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(rec.url)}" download="${escapeHtml(rec.filename)}">Download</a>
                      <button type="button" class="btn btn-danger-ghost btn-sm" data-delete="${escapeHtml(rec.filename)}">Delete</button>`
-                  : '<span class="ev-badge ev-SESSION_START">RECORDING</span>'
-              }
+            : '<span class="ev-badge ev-SESSION_START">RECORDING</span>'
+          }
             </div>
           </div>`;
       })
@@ -1487,11 +1484,10 @@
               >
                 ${btnLabel}
               </button>
-              ${
-                anyDownloaded
-                  ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-delete-model="${escapeHtml(m.id)}" ${dl.active ? 'disabled' : ''}>Delete</button>`
-                  : ''
-              }
+              ${anyDownloaded
+            ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-delete-model="${escapeHtml(m.id)}" ${dl.active ? 'disabled' : ''}>Delete</button>`
+            : ''
+          }
             </div>
           </div>`;
       })
@@ -1561,7 +1557,7 @@
           whisperState = data.state;
           renderWhisperUI();
         })
-        .catch(() => {});
+        .catch(() => { });
     } else {
       applyWhisperFormFromConfig(whisperState.config);
     }
@@ -2321,7 +2317,7 @@
     const map = {
       SESSION_START: 'SESSION START',
       MARKER: '⚑ MARKED TIME',
-      SIZE_LIMIT_REACHED: '20 MB LIMIT',
+      SIZE_LIMIT_REACHED: 'MB LIMIT',
       QUIET_SPLIT: '✂ QUIET SPLIT',
       MANUAL_SPLIT: '✂ MANUAL SPLIT',
       SESSION_STOP: 'SESSION STOP',
