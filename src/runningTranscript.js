@@ -418,8 +418,147 @@ function formatRunningTranscriptText(rt, { includeSplits = true, includeLimitMar
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 
+/**
+ * Group chronological Running Transcript items into natural document paragraphs
+ * (splitting on speaker changes, marked times, long pauses, or long monologues).
+ */
+function buildDocumentBlocks(
+  rt,
+  { includeSplits = true, includeLimitMarks = false, includeMarkers = true, includeGaps = false } = {}
+) {
+  const blocks = [];
+  let currentPara = null;
+
+  const flushPara = () => {
+    if (currentPara && currentPara.text.trim()) {
+      blocks.push(currentPara);
+    }
+    currentPara = null;
+  };
+
+  for (const item of rt.items || []) {
+    if (item.kind === 'mark') {
+      if (item.eventType === 'MARKER' && !includeMarkers) continue;
+      if (
+        (item.eventType === 'QUIET_SPLIT' || item.eventType === 'MANUAL_SPLIT') &&
+        !includeSplits
+      ) {
+        continue;
+      }
+      if (item.eventType === 'SIZE_LIMIT_REACHED' && !includeLimitMarks) continue;
+      if (item.eventType === 'SESSION_START' || item.eventType === 'SESSION_STOP') continue;
+
+      flushPara();
+      blocks.push({ kind: 'mark', item });
+      continue;
+    }
+
+    if (item.kind === 'untranscribed_part') {
+      if (includeGaps) {
+        flushPara();
+        blocks.push({ kind: 'gap', item });
+      }
+      continue;
+    }
+
+    if (item.kind === 'silence_part') {
+      flushPara();
+      continue;
+    }
+
+    if (item.kind === 'speech') {
+      const spkId = item.speaker || null;
+      const spkLabel = item.speakerLabel || item.speaker || null;
+      const pieceText = String(item.text || '').trim();
+      if (!pieceText) continue;
+
+      const shouldStartNew =
+        !currentPara ||
+        currentPara.speaker !== spkId ||
+        (item.sessionMs - currentPara.lastEndMs > 4500) ||
+        (currentPara.text.length >= 480 && /[.!?]["']?$/.test(currentPara.text));
+
+      if (shouldStartNew) {
+        flushPara();
+        currentPara = {
+          kind: 'paragraph',
+          speaker: spkId,
+          speakerLabel: spkLabel,
+          startFormatted: item.sessionFormatted,
+          wallTime: item.wallTime,
+          partNumber: item.partNumber,
+          lastEndMs: item.sessionEndMs || item.sessionMs,
+          text: pieceText,
+        };
+      } else {
+        currentPara.text = `${currentPara.text} ${pieceText}`;
+        currentPara.lastEndMs = Math.max(currentPara.lastEndMs, item.sessionEndMs || item.sessionMs);
+      }
+    }
+  }
+
+  flushPara();
+  return blocks;
+}
+
+/**
+ * Format a Running Transcript as a clean paragraph-based document.
+ */
+function formatRunningTranscriptDocumentText(
+  rt,
+  { includeSplits = true, includeLimitMarks = false, includeMarkers = true, includeGaps = false } = {}
+) {
+  const lines = [];
+  const titleLabel =
+    rt.sessionName && rt.sessionName !== rt.sessionId
+      ? `${rt.sessionName} (${rt.sessionId})`
+      : `Session ${rt.sessionId}`;
+
+  lines.push(titleLabel);
+  lines.push(
+    `Started ${rt.sessionStartWall} · ${rt.transcribedParts}/${rt.totalParts} parts · ${rt.totalDurationFormatted}`
+  );
+  if (rt.sessionNotes) lines.push(rt.sessionNotes);
+  lines.push('');
+
+  const blocks = buildDocumentBlocks(rt, {
+    includeSplits,
+    includeLimitMarks,
+    includeMarkers,
+    includeGaps,
+  });
+
+  const labelMap = {
+    MARKER: 'Marked Time',
+    SIZE_LIMIT_REACHED: '20 MB Limit',
+    QUIET_SPLIT: 'Quiet Split',
+    MANUAL_SPLIT: 'Manual Split',
+  };
+
+  for (const b of blocks) {
+    if (b.kind === 'mark') {
+      const lbl = labelMap[b.item.eventType] || b.item.eventType;
+      lines.push(`— ${lbl} @ ${b.item.sessionFormatted} (${b.item.wallTime}) — ${b.item.message}`);
+      lines.push('');
+    } else if (b.kind === 'gap') {
+      lines.push(`[Part #${b.item.partNumber} @ ${b.item.sessionFormatted} — Not yet transcribed]`);
+      lines.push('');
+    } else if (b.kind === 'paragraph') {
+      if (b.speakerLabel) {
+        lines.push(`${b.speakerLabel} (${b.startFormatted}):`);
+      }
+      lines.push(b.text);
+      lines.push('');
+    }
+  }
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+}
+
 module.exports = {
   listSessions,
   buildRunningTranscript,
+  buildDocumentBlocks,
   formatRunningTranscriptText,
+  formatRunningTranscriptDocumentText,
 };

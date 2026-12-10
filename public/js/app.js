@@ -115,6 +115,8 @@
 
   const rtSessionSelect = document.getElementById('rtSessionSelect');
   const rtTranscribeMissingBtn = document.getElementById('rtTranscribeMissingBtn');
+  const rtViewDocBtn = document.getElementById('rtViewDocBtn');
+  const rtViewTimelineBtn = document.getElementById('rtViewTimelineBtn');
   const rtCopyBtn = document.getElementById('rtCopyBtn');
   const rtDownloadTxtBtn = document.getElementById('rtDownloadTxtBtn');
   const rtDownloadJsonBtn = document.getElementById('rtDownloadJsonBtn');
@@ -212,6 +214,7 @@
   let sessionEditMode = 'create'; // 'create' | 'rename'
   let sessionEditTargetId = null;
   let activeSection4Tab = 'recordings';
+  let rtViewMode = 'document'; // 'document' | 'timeline'
   let currentRunningTranscript = null;
   let serverLlmConfig = initial.llmConfig || {};
   const llmPresets = initial.llmPresets || {};
@@ -1717,19 +1720,28 @@
     }
   });
 
-  rtCopyBtn.addEventListener('click', async () => {
+  async function copyCurrentRunningTranscript(buttonEl) {
     if (!currentRunningTranscript) return;
+    const text =
+      rtViewMode === 'document'
+        ? buildRunningTranscriptDocumentText(currentRunningTranscript)
+        : buildRunningTranscriptPlainText(currentRunningTranscript);
     try {
-      await navigator.clipboard.writeText(buildRunningTranscriptPlainText(currentRunningTranscript));
-      const prev = rtCopyBtn.textContent;
-      rtCopyBtn.textContent = 'Copied!';
+      await navigator.clipboard.writeText(text);
+      const targetBtn = buttonEl || rtCopyBtn;
+      const prev = targetBtn.textContent;
+      targetBtn.textContent = 'Copied!';
       setTimeout(() => {
-        rtCopyBtn.textContent = prev;
+        targetBtn.textContent = prev;
       }, 1500);
     } catch (_err) {
       showAlert('Could not copy running transcript to clipboard.');
     }
-  });
+  }
+
+  rtViewDocBtn.addEventListener('click', () => setRtViewMode('document'));
+  rtViewTimelineBtn.addEventListener('click', () => setRtViewMode('timeline'));
+  rtCopyBtn.addEventListener('click', () => copyCurrentRunningTranscript(rtCopyBtn));
 
   async function promptRenameSpeaker(speakerId) {
     if (!currentRunningTranscript || !speakerId) return;
@@ -1759,6 +1771,11 @@
   });
 
   runningTranscriptBody.addEventListener('click', (ev) => {
+    const copyDocBtn = ev.target.closest('[data-rt-copy-doc]');
+    if (copyDocBtn) {
+      copyCurrentRunningTranscript(copyDocBtn);
+      return;
+    }
     const renameBtn = ev.target.closest('[data-rename-speaker]');
     if (renameBtn) {
       promptRenameSpeaker(renameBtn.getAttribute('data-rename-speaker'));
@@ -1800,6 +1817,7 @@
   function saveUiPrefs() {
     writeStorage(STORAGE_KEYS.ui, {
       activeTab: activeSection4Tab,
+      rtViewMode,
       loadedSessionId,
       recordingsSessionOnly: Boolean(recordingsSessionOnly.checked),
       rtShowMarkers: Boolean(rtShowMarkers.checked),
@@ -1807,6 +1825,16 @@
       rtShowLimits: Boolean(rtShowLimits.checked),
       rtShowGaps: Boolean(rtShowGaps.checked),
     });
+  }
+
+  function setRtViewMode(mode, { save = true } = {}) {
+    rtViewMode = mode === 'timeline' ? 'timeline' : 'document';
+    const isDoc = rtViewMode === 'document';
+    rtViewDocBtn.classList.toggle('active', isDoc);
+    rtViewTimelineBtn.classList.toggle('active', !isDoc);
+    rtCopyBtn.textContent = isDoc ? 'Copy Document' : 'Copy Timeline';
+    if (save) saveUiPrefs();
+    renderRunningTranscript();
   }
 
   function setSection4Tab(tabName, { save = true } = {}) {
@@ -1840,6 +1868,7 @@
     if (typeof saved.rtShowSplits === 'boolean') rtShowSplits.checked = saved.rtShowSplits;
     if (typeof saved.rtShowLimits === 'boolean') rtShowLimits.checked = saved.rtShowLimits;
     if (typeof saved.rtShowGaps === 'boolean') rtShowGaps.checked = saved.rtShowGaps;
+    if (saved.rtViewMode) setRtViewMode(saved.rtViewMode, { save: false });
     if (saved.activeTab) setSection4Tab(saved.activeTab, { save: false });
   }
 
@@ -2010,10 +2039,12 @@
     }
     const qs = new URLSearchParams({
       format: 'txt',
+      style: rtViewMode === 'document' ? 'document' : 'timeline',
       download: '1',
       markers: rtShowMarkers.checked ? '1' : '0',
       splits: rtShowSplits.checked ? '1' : '0',
       limits: rtShowLimits.checked ? '1' : '0',
+      gaps: rtShowGaps.checked ? '1' : '0',
     });
     rtDownloadTxtBtn.href = `/api/sessions/${encodeURIComponent(sessionId)}/transcript?${qs.toString()}`;
     rtDownloadJsonBtn.href = `/api/sessions/${encodeURIComponent(sessionId)}/transcript?download=1`;
@@ -2102,6 +2133,187 @@
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
   }
 
+  function buildDocumentBlocksClient(rt) {
+    const blocks = [];
+    let currentPara = null;
+
+    const flushPara = () => {
+      if (currentPara && currentPara.text.trim()) {
+        blocks.push(currentPara);
+      }
+      currentPara = null;
+    };
+
+    for (const item of rt.items || []) {
+      if (item.kind === 'mark') {
+        if (item.eventType === 'MARKER' && !rtShowMarkers.checked) continue;
+        if (
+          (item.eventType === 'QUIET_SPLIT' || item.eventType === 'MANUAL_SPLIT') &&
+          !rtShowSplits.checked
+        ) {
+          continue;
+        }
+        if (item.eventType === 'SIZE_LIMIT_REACHED' && !rtShowLimits.checked) continue;
+        if (item.eventType === 'SESSION_START' || item.eventType === 'SESSION_STOP') continue;
+
+        flushPara();
+        blocks.push({ kind: 'mark', item });
+        continue;
+      }
+
+      if (item.kind === 'untranscribed_part') {
+        if (rtShowGaps.checked) {
+          flushPara();
+          blocks.push({ kind: 'gap', item });
+        }
+        continue;
+      }
+
+      if (item.kind === 'silence_part') {
+        flushPara();
+        continue;
+      }
+
+      if (item.kind === 'speech') {
+        const spkId = item.speaker || null;
+        const spkLabel = item.speakerLabel || item.speaker || null;
+        const pieceText = String(item.text || '').trim();
+        if (!pieceText) continue;
+
+        const shouldStartNew =
+          !currentPara ||
+          currentPara.speaker !== spkId ||
+          item.sessionMs - currentPara.lastEndMs > 4500 ||
+          (currentPara.text.length >= 480 && /[.!?]["']?$/.test(currentPara.text));
+
+        if (shouldStartNew) {
+          flushPara();
+          currentPara = {
+            kind: 'paragraph',
+            speaker: spkId,
+            speakerLabel: spkLabel,
+            startFormatted: item.sessionFormatted,
+            wallTime: item.wallTime,
+            partNumber: item.partNumber,
+            lastEndMs: item.sessionEndMs || item.sessionMs,
+            text: pieceText,
+          };
+        } else {
+          currentPara.text = `${currentPara.text} ${pieceText}`;
+          currentPara.lastEndMs = Math.max(currentPara.lastEndMs, item.sessionEndMs || item.sessionMs);
+        }
+      }
+    }
+
+    flushPara();
+    return blocks;
+  }
+
+  function buildRunningTranscriptDocumentText(rt) {
+    if (!rt) return '';
+    const lines = [];
+    const titleLabel =
+      rt.sessionName && rt.sessionName !== rt.sessionId
+        ? `${rt.sessionName} (${rt.sessionId})`
+        : `Session ${rt.sessionId}`;
+
+    lines.push(titleLabel);
+    lines.push(
+      `Started ${rt.sessionStartWall} · ${rt.transcribedParts}/${rt.totalParts} parts · ${rt.totalDurationFormatted}`
+    );
+    if (rt.sessionNotes) lines.push(rt.sessionNotes);
+    lines.push('');
+
+    const blocks = buildDocumentBlocksClient(rt);
+    for (const b of blocks) {
+      if (b.kind === 'mark') {
+        lines.push(
+          `— ${markTitleForRunningTranscript(b.item.eventType)} @ ${b.item.sessionFormatted} (${b.item.wallTime}) — ${b.item.message}`
+        );
+        lines.push('');
+      } else if (b.kind === 'gap') {
+        lines.push(`[Part #${b.item.partNumber} @ ${b.item.sessionFormatted} — Not yet transcribed]`);
+        lines.push('');
+      } else if (b.kind === 'paragraph') {
+        if (b.speakerLabel) {
+          lines.push(`${b.speakerLabel} (${b.startFormatted}):`);
+        }
+        lines.push(b.text);
+        lines.push('');
+      }
+    }
+
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  }
+
+  function renderRunningTranscriptDocument(rt, activeFilename, pendingSet) {
+    const blocks = buildDocumentBlocksClient(rt);
+    const wordCount = blocks
+      .filter((b) => b.kind === 'paragraph')
+      .reduce((acc, b) => acc + b.text.split(/\s+/).filter(Boolean).length, 0);
+
+    const titleLabel =
+      rt.sessionName && rt.sessionName !== rt.sessionId ? rt.sessionName : `Session ${rt.sessionId}`;
+
+    const bodyParts = [];
+    for (const b of blocks) {
+      if (b.kind === 'mark') {
+        bodyParts.push(`
+          <div class="rt-doc-divider mark-${escapeHtml(b.item.eventType)}" title="${escapeHtml(b.item.message)}">
+            <span>${escapeHtml(markTitleForRunningTranscript(b.item.eventType))} · ${escapeHtml(b.item.sessionFormatted)} (${escapeHtml(b.item.wallTime)})</span>
+          </div>`);
+      } else if (b.kind === 'gap') {
+        const isActiveJob = activeFilename === b.item.filename;
+        const isQueued = pendingSet.has(b.item.filename);
+        const actionHtml = b.item.isActive
+          ? '<span class="ev-badge ev-SESSION_START">RECORDING…</span>'
+          : isActiveJob
+            ? '<span class="ev-badge ev-WHISPER_QUEUED">TRANSCRIBING…</span>'
+            : isQueued
+              ? '<span class="ev-badge ev-WHISPER_QUEUED">QUEUED</span>'
+              : `<button type="button" class="btn btn-ghost btn-sm" data-rt-transcribe="${escapeHtml(b.item.filename)}">Transcribe Part #${b.item.partNumber}</button>`;
+        bodyParts.push(`
+          <div class="rt-doc-gap-note">
+            <span>[Part #${b.item.partNumber} · ${escapeHtml(b.item.sessionFormatted)} (${escapeHtml(b.item.durationFormatted)}) — ${b.item.isActive ? 'Currently recording' : 'Not yet transcribed'}]</span>
+            ${actionHtml}
+          </div>`);
+      } else if (b.kind === 'paragraph') {
+        const headingHtml = b.speaker
+          ? `<div class="rt-doc-speaker-heading">
+               <button type="button" class="speaker-pill ${speakerColorClass(b.speaker)}" data-rename-speaker="${escapeHtml(b.speaker)}" title="Click to rename ${escapeHtml(b.speaker)}">${escapeHtml(b.speakerLabel || b.speaker)}</button>
+               <span class="rt-doc-time-inline">${escapeHtml(b.startFormatted)} · Wall ${escapeHtml(b.wallTime)}</span>
+             </div>`
+          : `<div class="rt-doc-speaker-heading">
+               <span class="rt-doc-time-inline">${escapeHtml(b.startFormatted)} · Wall ${escapeHtml(b.wallTime)} · Part #${b.partNumber}</span>
+             </div>`;
+        bodyParts.push(`
+          <div class="rt-doc-para-group">
+            ${headingHtml}
+            <p class="rt-doc-para">${escapeHtml(b.text)}</p>
+          </div>`);
+      }
+    }
+
+    const contentHtml =
+      bodyParts.length > 0
+        ? bodyParts.join('')
+        : '<div class="empty-state">No transcribed paragraphs yet. Transcribe one or more parts to view the full document.</div>';
+
+    runningTranscriptBody.classList.add('document-mode');
+    runningTranscriptBody.innerHTML = `
+      <article class="rt-doc-sheet">
+        <header class="rt-doc-header">
+          <div>
+            <h3 class="rt-doc-title">${escapeHtml(titleLabel)}</h3>
+            <p class="rt-doc-subtitle">Started ${escapeHtml(rt.sessionStartWall)} · ${rt.transcribedParts}/${rt.totalParts} parts transcribed · ${wordCount.toLocaleString()} words</p>
+            ${rt.sessionNotes ? `<p class="rt-doc-notes">${escapeHtml(rt.sessionNotes)}</p>` : ''}
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-rt-copy-doc="1">Copy Document</button>
+        </header>
+        ${contentHtml}
+      </article>`;
+  }
+
   function renderRunningTranscript() {
     const rt = currentRunningTranscript;
     if (!rt) {
@@ -2153,6 +2365,12 @@
     const activeFilename = whisperState.queue?.activeJob?.filename;
     const pendingSet = new Set((whisperState.queue?.pending || []).map((j) => j.filename));
 
+    if (rtViewMode === 'document') {
+      renderRunningTranscriptDocument(rt, activeFilename, pendingSet);
+      return;
+    }
+
+    runningTranscriptBody.classList.remove('document-mode');
     const htmlRows = [];
     for (const item of rt.items || []) {
       if (item.kind === 'mark') {

@@ -16,6 +16,7 @@ const { SessionStore } = require('./src/sessionStore');
 const {
   buildRunningTranscript,
   formatRunningTranscriptText,
+  formatRunningTranscriptDocumentText,
 } = require('./src/runningTranscript');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -582,16 +583,26 @@ app.get('/api/sessions/:sessionId/transcript', (req, res) => {
       const includeSplits = req.query.splits !== '0';
       const includeLimitMarks = req.query.limits === '1';
       const includeMarkers = req.query.markers !== '0';
-      const text = formatRunningTranscriptText(rt, {
-        includeSplits,
-        includeLimitMarks,
-        includeMarkers,
-      });
+      const includeGaps = req.query.gaps === '1';
+      const isDocumentStyle = req.query.style === 'document';
+      const text = isDocumentStyle
+        ? formatRunningTranscriptDocumentText(rt, {
+            includeSplits,
+            includeLimitMarks,
+            includeMarkers,
+            includeGaps,
+          })
+        : formatRunningTranscriptText(rt, {
+            includeSplits,
+            includeLimitMarks,
+            includeMarkers,
+          });
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       if (req.query.download === '1') {
+        const suffix = isDocumentStyle ? 'document' : 'running_transcript';
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="rec_${rt.sessionId}_running_transcript.txt"`
+          `attachment; filename="rec_${rt.sessionId}_${suffix}.txt"`
         );
       }
       return res.send(text);

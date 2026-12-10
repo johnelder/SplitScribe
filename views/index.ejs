@@ -325,7 +325,11 @@
             </button>
           </div>
           <div class="rt-export-group">
-            <button type="button" class="btn btn-secondary btn-sm" id="rtCopyBtn">Copy Text</button>
+            <div class="segmented-control" role="group" aria-label="Transcript view style">
+              <button type="button" class="seg-btn active" id="rtViewDocBtn" data-rt-view="document">Document</button>
+              <button type="button" class="seg-btn" id="rtViewTimelineBtn" data-rt-view="timeline">Timeline</button>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="rtCopyBtn">Copy Document</button>
             <a class="btn btn-ghost btn-sm" id="rtDownloadTxtBtn" href="#">Download .txt</a>
             <a class="btn btn-ghost btn-sm" id="rtDownloadJsonBtn" href="#">Download .json</a>
           </div>
