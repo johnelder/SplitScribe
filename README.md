@@ -1,6 +1,10 @@
-# Piece Recorder
+# Piece Recorder (Open-Source Power-User & Server Edition)
 
-A Node.js / Express + EJS local audio recorder that detects audio capture devices on the host machine, records 16-bit PCM `.wav` segments up to **20 MB**, waits for a **quiet moment** to cleanly close each file and start the next, organizes recordings into **per-session folders**, transcribes pieces using **Native CUDA `faster-whisper`** (with ONNX WebGPU/CPU fallback) and **Speaker Diarization (`sherpa-onnx`)**, and assembles a live **Document / Timeline Running Transcript** with all marked times inline.
+A self-hosted **Node.js / Express + EJS** local audio capture, quiet-moment auto-splitting, and AI transcription workbench built for **developers, audio engineers, researchers, and power users** who want full control over capture parameters, hardware acceleration backends, and local inference pipelines.
+
+Piece Recorder discovers local audio capture devices on the host machine, records 16-bit PCM `.wav` segments up to **20 MB**, waits for a **quiet moment** to cleanly finalize each RIFF/WAVE header and open the next file without dropping audio, organizes recordings into **portable per-session folders**, transcribes pieces locally using **Native CUDA `faster-whisper`** (with ONNX WebGPU/DirectML/CPU fallback) and pure-Node **Speaker Diarization (`sherpa-onnx`)**, and assembles a live **Document / Timeline Running Transcript** with all marked times inline.
+
+> **Open-Source & Self-Hosted:** This repository is the free, open-source edition designed to run locally or on a workstation/home server—exposing granular dBFS threshold controls, real-time SSE telemetry, PM2 process management, full REST/SSE APIs, and direct Whisper/CUDA tuning.
 
 ---
 
@@ -51,7 +55,7 @@ A Node.js / Express + EJS local audio recorder that detects audio capture device
   - One-click **Transcribe Missing (N)** batch button to transcribe all remaining pieces of a session in order.
 
 ### LLM API Configuration & Persistence
-- **Local & External LLM Presets**: Preconfigured for **LM Studio**, **Ollama**, **Custom OpenAI-compatible**, **Google Gemini**, and **OpenAI**, with live **Test Connection** (auto-discovers models), redacted server-side key persistence (`config/llm.config.json`), env variable defaults, and a reusable `generateText()` helper in [src/llmConfig.js](file:///d:/nodes/piece-recorder/src/llmConfig.js).
+- **Local & External LLM Presets**: Preconfigured for **LM Studio**, **Ollama**, **Custom OpenAI-compatible**, **Google Gemini**, and **OpenAI**, with live **Test Connection** (auto-discovers models), redacted server-side key persistence (`config/llm.config.json`), env variable defaults, and a reusable `generateText()` helper in `src/llmConfig.js`.
 - **Browser `localStorage` Persistence**: Automatically saves recorder settings, active tab, Document/Timeline view mode, loaded session, Whisper settings, and LLM settings locally across reloads.
 
 ---
@@ -134,7 +138,7 @@ Open `http://localhost:3000` (override with `PORT`).
 
 ### With PM2 (Port `3001`)
 
-[ecosystem.config.js](file:///d:/nodes/piece-recorder/ecosystem.config.js) runs a single `fork` instance on port **`3001`** with `kill_timeout: 5000` (giving active recordings time to finalize WAV headers) and scoped watching on `['server.js', 'src', 'views']`.
+`ecosystem.config.js` runs a single `fork` instance on port **`3001`** with `kill_timeout: 5000` (giving active recordings time to finalize WAV headers) and scoped watching on `['server.js', 'src', 'views']`.
 
 ```powershell
 pm2 start ecosystem.config.js
@@ -219,3 +223,9 @@ LLM settings can be configured in the UI (**5. LLM API Configuration**) or seede
 | `GET /api/llm/config` | Get sanitized LLM configuration and provider presets |
 | `POST /api/llm/config` | Save LLM configuration to `config/llm.config.json` |
 | `POST /api/llm/test` | Test LLM endpoint connectivity and list available models |
+
+---
+
+## License
+
+Open-source and free for personal, research, and self-hosted use.
