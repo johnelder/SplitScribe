@@ -821,9 +821,7 @@
     </div>
   </div>
 
-  <script>
-    window.__INITIAL_STATE__ = <% - JSON.stringify({ status, logs, recordings, sessions, llmConfig, llmPresets, whisperState }).replace(/</g, '\\u003c') %>;
-  </script>
+  <script id="initialStateData" type="application/json"><%- JSON.stringify({ status, logs, recordings, sessions, llmConfig, llmPresets, whisperState }).replace(/</g, '\\u003c') %></script>
   <script src="/public/js/app.js"></script>
 </body>
 

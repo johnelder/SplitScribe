@@ -1,12 +1,28 @@
 (function () {
-  const initial = window.__INITIAL_STATE__ || {
-    status: {},
-    logs: [],
-    recordings: [],
-    sessions: [],
-    llmConfig: {},
-    llmPresets: {},
-    whisperState: {},
+  function readInitialState() {
+    if (window.__INITIAL_STATE__ && typeof window.__INITIAL_STATE__ === 'object') {
+      return window.__INITIAL_STATE__;
+    }
+    const el = document.getElementById('initialStateData');
+    if (el && el.textContent && el.textContent.trim()) {
+      try {
+        return JSON.parse(el.textContent);
+      } catch (_err) {
+        // Fall through to safe defaults; SSE 'init' will hydrate live state.
+      }
+    }
+    return {};
+  }
+
+  const rawInitial = readInitialState();
+  const initial = {
+    status: { state: 'idle', rmsDb: -96, peakDb: -96, ...(rawInitial.status || {}) },
+    logs: Array.isArray(rawInitial.logs) ? rawInitial.logs : [],
+    recordings: Array.isArray(rawInitial.recordings) ? rawInitial.recordings : [],
+    sessions: Array.isArray(rawInitial.sessions) ? rawInitial.sessions : [],
+    llmConfig: rawInitial.llmConfig || {},
+    llmPresets: rawInitial.llmPresets || {},
+    whisperState: rawInitial.whisperState || {},
   };
 
   const STORAGE_KEYS = {
@@ -662,15 +678,22 @@
   }
 
   function updateStatusUI(status) {
-    currentStatus = status;
-    const isIdle = status.state === 'idle';
-    const isWaiting = status.state === 'waiting_for_quiet';
+    const safeStatus = {
+      state: 'idle',
+      rmsDb: -96,
+      peakDb: -96,
+      ...(status || {}),
+    };
+    currentStatus = safeStatus;
+    const state = safeStatus.state || 'idle';
+    const isIdle = state === 'idle';
+    const isWaiting = state === 'waiting_for_quiet';
 
     // Header badge & dot
-    headerRecDot.className = `rec-dot ${status.state}`;
-    stateBadge.className = `state-badge state-${status.state}`;
+    headerRecDot.className = `rec-dot ${state}`;
+    stateBadge.className = `state-badge state-${state}`;
     stateBadge.textContent =
-      status.state === 'idle'
+      state === 'idle'
         ? 'IDLE'
         : isWaiting
           ? 'WAITING FOR QUIET'
@@ -689,9 +712,9 @@
     channelsSelect.disabled = !isIdle;
 
     // Metrics
-    currentFilenameEl.textContent = status.currentFilename || '—';
-    if (!isIdle && status.autoStopSeconds > 0 && status.autoStopRemainingMs !== null) {
-      const remSec = Math.ceil(status.autoStopRemainingMs / 1000);
+    currentFilenameEl.textContent = safeStatus.currentFilename || '—';
+    if (!isIdle && safeStatus.autoStopSeconds > 0 && safeStatus.autoStopRemainingMs !== null) {
+      const remSec = Math.ceil(safeStatus.autoStopRemainingMs / 1000);
       const hrs = String(Math.floor(remSec / 3600)).padStart(2, '0');
       const mins = String(Math.floor((remSec % 3600) / 60)).padStart(2, '0');
       const secs = String(remSec % 60).padStart(2, '0');
@@ -700,17 +723,17 @@
     } else {
       autoStopCountdownEl.classList.add('hidden');
     }
-    sessionElapsedEl.textContent = status.sessionElapsedFormatted || '00:00:00.000';
+    sessionElapsedEl.textContent = safeStatus.sessionElapsedFormatted || '00:00:00.000';
     partDisplayEl.textContent =
-      status.partNumber > 0
-        ? `Part #${status.partNumber} (${formatDurationMs(status.currentFileDurationMs)})`
+      safeStatus.partNumber > 0
+        ? `Part #${safeStatus.partNumber} (${formatDurationMs(safeStatus.currentFileDurationMs)})`
         : '—';
-    splitCountDisplayEl.textContent = String(status.splitCount || 0);
+    splitCountDisplayEl.textContent = String(safeStatus.splitCount || 0);
 
     // File size bar
     const inputMaxBytes = (Number(maxFileSizeMbInput.value) || 20) * 1024 * 1024;
-    const maxBytes = isIdle ? inputMaxBytes : status.maxFileSizeBytes || inputMaxBytes;
-    const curBytes = status.currentFileBytes || 0;
+    const maxBytes = isIdle ? inputMaxBytes : safeStatus.maxFileSizeBytes || inputMaxBytes;
+    const curBytes = safeStatus.currentFileBytes || 0;
     const pct = maxBytes > 0 ? (curBytes / maxBytes) * 100 : 0;
     fileSizeTextEl.textContent = `${formatBytes(curBytes)} / ${formatBytes(maxBytes)} (${pct.toFixed(1)}%)`;
     fileSizeBarEl.value = Math.min(100, pct);
@@ -719,26 +742,26 @@
     // Quiet wait panel
     if (isWaiting) {
       quietWaitBanner.classList.remove('hidden');
-      waitDurationText.textContent = `waiting ${formatDurationMs(status.waitAfterLimitMs)}`;
+      waitDurationText.textContent = `waiting ${formatDurationMs(safeStatus.waitAfterLimitMs)}`;
       const holdPct = Math.min(
         100,
-        ((status.quietAccumulatedMs || 0) / (status.quietDurationMs || 400)) * 100
+        ((safeStatus.quietAccumulatedMs || 0) / (safeStatus.quietDurationMs || 400)) * 100
       );
       quietHoldBar.value = holdPct;
-      quietHoldText.textContent = `${status.quietAccumulatedMs || 0} / ${status.quietDurationMs || 400} ms`;
+      quietHoldText.textContent = `${safeStatus.quietAccumulatedMs || 0} / ${safeStatus.quietDurationMs || 400} ms`;
     } else {
       quietWaitBanner.classList.add('hidden');
     }
 
     // VU Meter
-    const rmsDb = isIdle ? -96 : status.rmsDb;
-    const peakDb = isIdle ? -96 : status.peakDb;
+    const rmsDb = isIdle ? -96 : (Number.isFinite(safeStatus.rmsDb) ? safeStatus.rmsDb : -96);
+    const peakDb = isIdle ? -96 : (Number.isFinite(safeStatus.peakDb) ? safeStatus.peakDb : -96);
     levelTextEl.textContent = isIdle
       ? '-96.0 dBFS'
-      : `${rmsDb.toFixed(1)} dBFS (peak ${peakDb.toFixed(1)})${status.isQuiet ? ' · QUIET' : ''}`;
+      : `${rmsDb.toFixed(1)} dBFS (peak ${peakDb.toFixed(1)})${safeStatus.isQuiet ? ' · QUIET' : ''}`;
     lastVuRmsDb = rmsDb;
     lastVuPeakDb = peakDb;
-    updateThresholdIndicator(isIdle ? Number(quietThresholdInput.value) : (status.quietThresholdDb ?? Number(quietThresholdInput.value)));
+    updateThresholdIndicator(isIdle ? Number(quietThresholdInput.value) : (safeStatus.quietThresholdDb ?? Number(quietThresholdInput.value)));
   }
 
   function pushTelemetryFrame(status) {
@@ -1126,9 +1149,13 @@
     showAlert(null);
     try {
       stopBtn.disabled = true;
-      await apiRequest('/api/record/stop', { method: 'POST' });
+      const data = await apiRequest('/api/record/stop', { method: 'POST' });
+      if (data && data.status) {
+        updateStatusUI(data.status);
+      }
     } catch (err) {
       showAlert(err.message);
+      updateStatusUI(currentStatus);
     }
   }
 
