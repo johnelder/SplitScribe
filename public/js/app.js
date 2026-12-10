@@ -123,6 +123,7 @@
   const rtShowLimits = document.getElementById('rtShowLimits');
   const rtShowGaps = document.getElementById('rtShowGaps');
   const rtSummaryStrip = document.getElementById('rtSummaryStrip');
+  const rtSpeakersBar = document.getElementById('rtSpeakersBar');
   const runningTranscriptBody = document.getElementById('runningTranscriptBody');
 
   // LLM Config DOM Elements
@@ -172,6 +173,23 @@
   const whisperChunkLengthInput = document.getElementById('whisperChunkLength');
   const whisperStrideLengthInput = document.getElementById('whisperStrideLength');
   const whisperReturnTimestampsInput = document.getElementById('whisperReturnTimestamps');
+
+  // Hardware & Speaker Diarization Elements
+  const refreshHardwareBtn = document.getElementById('refreshHardwareBtn');
+  const hardwareDetailsEl = document.getElementById('hardwareDetails');
+  const hardwareReasonEl = document.getElementById('hardwareReason');
+  const diarModelBadge = document.getElementById('diarModelBadge');
+  const downloadDiarBtn = document.getElementById('downloadDiarBtn');
+  const deleteDiarBtn = document.getElementById('deleteDiarBtn');
+  const diarDownloadBox = document.getElementById('diarDownloadBox');
+  const diarDownloadTitle = document.getElementById('diarDownloadTitle');
+  const diarDownloadPct = document.getElementById('diarDownloadPct');
+  const diarDownloadBar = document.getElementById('diarDownloadBar');
+  const diarDownloadFile = document.getElementById('diarDownloadFile');
+  const diarizationEnabledInput = document.getElementById('diarizationEnabled');
+  const diarizationNumSpeakersSelect = document.getElementById('diarizationNumSpeakers');
+  const diarizationThresholdInput = document.getElementById('diarizationThreshold');
+  const diarThresholdVal = document.getElementById('diarThresholdVal');
 
   // Transcript Modal Elements
   const transcriptModal = document.getElementById('transcriptModal');
@@ -1056,6 +1074,9 @@
       returnTimestamps: Boolean(whisperReturnTimestampsInput.checked),
       chunkLengthS: Number(whisperChunkLengthInput.value) || 30,
       strideLengthS: Number(whisperStrideLengthInput.value) || 5,
+      diarizationEnabled: Boolean(diarizationEnabledInput.checked),
+      diarizationNumSpeakers: Number(diarizationNumSpeakersSelect.value) || 0,
+      diarizationThreshold: Number(diarizationThresholdInput.value) || 0.5,
     };
   }
 
@@ -1070,7 +1091,86 @@
     whisperReturnTimestampsInput.checked = cfg.returnTimestamps !== false;
     if (cfg.chunkLengthS) whisperChunkLengthInput.value = String(cfg.chunkLengthS);
     if (cfg.strideLengthS !== undefined) whisperStrideLengthInput.value = String(cfg.strideLengthS);
+    diarizationEnabledInput.checked = Boolean(cfg.diarizationEnabled);
+    diarizationNumSpeakersSelect.value = String(cfg.diarizationNumSpeakers || 0);
+    if (cfg.diarizationThreshold !== undefined) {
+      diarizationThresholdInput.value = String(cfg.diarizationThreshold);
+      diarThresholdVal.textContent = String(cfg.diarizationThreshold);
+    }
     updateWhisperLanguageLock();
+  }
+
+  function speakerColorClass(speakerId) {
+    const m = /(\d+)$/.exec(String(speakerId || '0'));
+    const idx = m ? Number(m[1]) % 6 : 0;
+    return `spk-${idx}`;
+  }
+
+  function renderHardwareInfo() {
+    const hw = whisperState.hardware;
+    if (!hw) {
+      hardwareDetailsEl.textContent = 'Detecting local CPU & GPU…';
+      hardwareReasonEl.textContent = '';
+      return;
+    }
+
+    const gpuText =
+      Array.isArray(hw.gpus) && hw.gpus.length > 0
+        ? hw.gpus.map((g) => `${g.name} (${g.vramGb} GB VRAM, driver ${g.driverVersion})`).join(', ')
+        : 'No NVIDIA GPU detected';
+    const backends = Array.isArray(hw.ortBackends) ? hw.ortBackends.join(', ') : 'cpu';
+
+    hardwareDetailsEl.textContent =
+      `GPU: ${gpuText} · CPU: ${hw.cpu?.cores || '?'} cores · RAM: ${hw.memory?.totalRamGb || '?'} GB · ONNX Backends: ${backends}`;
+    hardwareReasonEl.textContent = `Auto-detect selects: ${(hw.recommendedDevice || 'cpu').toUpperCase()} — ${hw.reason || ''}`;
+  }
+
+  function renderDiarizationUI() {
+    const diar = whisperState.diarization || {};
+    const st = diar.status || {};
+    const dl = diar.download || {};
+
+    diarThresholdVal.textContent = String(diarizationThresholdInput.value);
+
+    if (st.downloaded) {
+      diarModelBadge.textContent = `✓ Downloaded (${st.diskSizeFormatted})`;
+      diarModelBadge.className = 'model-tag downloaded';
+      downloadDiarBtn.textContent = dl.active ? `Downloading ${dl.overallPct || 0}%` : 'Verify Models';
+      downloadDiarBtn.className = 'btn btn-ghost btn-sm';
+      deleteDiarBtn.classList.remove('hidden');
+    } else {
+      diarModelBadge.textContent = 'Not downloaded (~42 MB)';
+      diarModelBadge.className = 'model-tag';
+      downloadDiarBtn.textContent = dl.active ? `Downloading ${dl.overallPct || 0}%` : 'Download (~42 MB)';
+      downloadDiarBtn.className = 'btn btn-primary btn-sm';
+      deleteDiarBtn.classList.add('hidden');
+    }
+    downloadDiarBtn.disabled = Boolean(dl.active);
+    deleteDiarBtn.disabled = Boolean(dl.active);
+
+    if (dl.active) {
+      diarDownloadBox.classList.remove('hidden', 'error', 'ready');
+      diarDownloadTitle.textContent = 'Downloading speaker diarization models…';
+      diarDownloadPct.textContent = `${dl.overallPct || 0}%`;
+      diarDownloadBar.style.width = `${dl.overallPct || 0}%`;
+      diarDownloadFile.textContent = dl.file ? `File: ${dl.file} (${dl.progress || 0}%)` : '';
+    } else if (dl.status === 'error' && dl.error) {
+      diarDownloadBox.classList.remove('hidden', 'ready');
+      diarDownloadBox.classList.add('error');
+      diarDownloadTitle.textContent = 'Diarization download failed';
+      diarDownloadPct.textContent = 'Error';
+      diarDownloadBar.style.width = '0%';
+      diarDownloadFile.textContent = dl.error;
+    } else if (dl.status === 'ready') {
+      diarDownloadBox.classList.remove('hidden', 'error');
+      diarDownloadBox.classList.add('ready');
+      diarDownloadTitle.textContent = 'Speaker diarization models ready';
+      diarDownloadPct.textContent = '100%';
+      diarDownloadBar.style.width = '100%';
+      diarDownloadFile.textContent = 'Cached locally in models/diarization/';
+    } else {
+      diarDownloadBox.classList.add('hidden');
+    }
   }
 
   function updateWhisperLanguageLock() {
@@ -1210,8 +1310,10 @@
   function renderWhisperUI() {
     updateWhisperNavUI();
     updateWhisperLanguageLock();
+    renderHardwareInfo();
     renderWhisperDownloadBox();
     renderWhisperModels();
+    renderDiarizationUI();
     renderWhisperQueueBanner();
     renderRecordings(recordings);
   }
@@ -1335,10 +1437,13 @@
           .map((c) => {
             const start = Array.isArray(c.timestamp) ? formatSecondsClock(c.timestamp[0]) : '00:00.00';
             const end = Array.isArray(c.timestamp) && c.timestamp[1] != null ? formatSecondsClock(c.timestamp[1]) : '…';
+            const spkHtml = c.speaker
+              ? `<span class="speaker-pill ${speakerColorClass(c.speaker)}">${escapeHtml(c.speaker)}</span> `
+              : '';
             return `
               <div class="transcript-chunk-row">
                 <span class="transcript-chunk-time">[${start} → ${end}]</span>
-                <span>${escapeHtml(c.text || '')}</span>
+                <span>${spkHtml}${escapeHtml(c.text || '')}</span>
               </div>`;
           })
           .join('');
@@ -1626,7 +1731,39 @@
     }
   });
 
+  async function promptRenameSpeaker(speakerId) {
+    if (!currentRunningTranscript || !speakerId) return;
+    const currentLabel =
+      (currentRunningTranscript.speakerNames && currentRunningTranscript.speakerNames[speakerId]) || '';
+    const nextName = prompt(
+      `Assign a name for ${speakerId} in this session (leave blank to reset to ${speakerId}):`,
+      currentLabel
+    );
+    if (nextName === null) return;
+    try {
+      await apiRequest(`/api/sessions/${encodeURIComponent(currentRunningTranscript.sessionId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          speakerNames: { [speakerId]: nextName.trim() },
+        }),
+      });
+      await fetchRunningTranscript(currentRunningTranscript.sessionId);
+    } catch (err) {
+      showAlert(`Could not rename speaker: ${err.message}`);
+    }
+  }
+
+  rtSpeakersBar.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-rename-speaker]');
+    if (btn) promptRenameSpeaker(btn.getAttribute('data-rename-speaker'));
+  });
+
   runningTranscriptBody.addEventListener('click', (ev) => {
+    const renameBtn = ev.target.closest('[data-rename-speaker]');
+    if (renameBtn) {
+      promptRenameSpeaker(renameBtn.getAttribute('data-rename-speaker'));
+      return;
+    }
     const btn = ev.target.closest('[data-rt-transcribe]');
     if (!btn) return;
     requestTranscription(btn.getAttribute('data-rt-transcribe'));
@@ -1952,7 +2089,9 @@
           `\n--- [${markTitleForRunningTranscript(item.eventType)} @ ${item.sessionFormatted} | Wall ${item.wallTime}] ${item.message} ---\n`
         );
       } else if (item.kind === 'speech') {
-        lines.push(`[${item.sessionFormatted} | ${item.wallTime} | Part #${item.partNumber}] ${item.text}`);
+        const spk = item.speakerLabel || item.speaker;
+        const spkTag = spk ? ` [${spk}]` : '';
+        lines.push(`[${item.sessionFormatted} | ${item.wallTime} | Part #${item.partNumber}]${spkTag} ${item.text}`);
       } else if (item.kind === 'untranscribed_part' && rtShowGaps.checked) {
         lines.push(
           `[${item.sessionFormatted} | ${item.wallTime} | Part #${item.partNumber}] (${item.isActive ? 'Recording…' : `Not yet transcribed — ${item.filename}`})`
@@ -1967,6 +2106,7 @@
     const rt = currentRunningTranscript;
     if (!rt) {
       rtSummaryStrip.classList.add('hidden');
+      rtSpeakersBar.classList.add('hidden');
       rtTranscribeMissingBtn.disabled = true;
       runningTranscriptBody.innerHTML =
         '<div class="empty-state">No recording session selected yet. Start a recording or select a saved session above.</div>';
@@ -1994,6 +2134,22 @@
       <span>Manual Markers: <strong>${rt.manualMarkerCount}</strong></span>
     `;
 
+    const detectedSpeakers = Array.isArray(rt.speakers) ? rt.speakers : [];
+    if (detectedSpeakers.length > 0) {
+      rtSpeakersBar.classList.remove('hidden');
+      rtSpeakersBar.innerHTML =
+        '<span>Detected Speakers (click to rename):</span>' +
+        detectedSpeakers
+          .map((spkId) => {
+            const label = (rt.speakerNames && rt.speakerNames[spkId]) || spkId;
+            return `<button type="button" class="speaker-pill ${speakerColorClass(spkId)}" data-rename-speaker="${escapeHtml(spkId)}" title="Click to rename ${escapeHtml(spkId)}">${escapeHtml(label)} ✎</button>`;
+          })
+          .join('');
+    } else {
+      rtSpeakersBar.classList.add('hidden');
+      rtSpeakersBar.innerHTML = '';
+    }
+
     const activeFilename = whisperState.queue?.activeJob?.filename;
     const pendingSet = new Set((whisperState.queue?.pending || []).map((j) => j.filename));
 
@@ -2019,13 +2175,19 @@
       }
 
       if (item.kind === 'speech') {
+        const spkBadge = item.speaker
+          ? `<div class="rt-speech-speaker-line"><button type="button" class="speaker-pill ${speakerColorClass(item.speaker)}" data-rename-speaker="${escapeHtml(item.speaker)}" title="Click to rename ${escapeHtml(item.speaker)}">${escapeHtml(item.speakerLabel || item.speaker)}</button>${item.speakerChanged ? '<span class="hint">speaker changed</span>' : ''}</div>`
+          : '';
         htmlRows.push(`
-          <div class="rt-speech-row">
+          <div class="rt-speech-row ${item.speakerChanged ? 'speaker-changed' : ''}">
             <div class="rt-speech-time">
               <span>${escapeHtml(item.sessionFormatted)}</span>
               <span class="rt-speech-sub">Wall ${escapeHtml(item.wallTime)} · Part #${item.partNumber}</span>
             </div>
-            <div class="rt-speech-text">${escapeHtml(item.text)}</div>
+            <div class="rt-speech-body">
+              ${spkBadge}
+              <div class="rt-speech-text">${escapeHtml(item.text)}</div>
+            </div>
           </div>`);
         continue;
       }
@@ -2128,6 +2290,44 @@
   whisperReturnTimestampsInput.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
   whisperChunkLengthInput.addEventListener('change', () => saveWhisperSettings());
   whisperStrideLengthInput.addEventListener('change', () => saveWhisperSettings());
+  diarizationEnabledInput.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  diarizationNumSpeakersSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  diarizationThresholdInput.addEventListener('input', () => {
+    diarThresholdVal.textContent = String(diarizationThresholdInput.value);
+    saveWhisperSettings();
+  });
+
+  refreshHardwareBtn.addEventListener('click', async () => {
+    refreshHardwareBtn.disabled = true;
+    try {
+      const data = await apiRequest('/api/hardware?refresh=1');
+      whisperState.hardware = data.hardware;
+      renderHardwareInfo();
+    } catch (err) {
+      showAlert(`Hardware detection failed: ${err.message}`);
+    } finally {
+      refreshHardwareBtn.disabled = false;
+    }
+  });
+
+  downloadDiarBtn.addEventListener('click', async () => {
+    try {
+      await apiRequest('/api/whisper/diarization/download', { method: 'POST' });
+    } catch (err) {
+      showAlert(`Could not download diarization models: ${err.message}`);
+    }
+  });
+
+  deleteDiarBtn.addEventListener('click', async () => {
+    if (!confirm('Delete downloaded speaker diarization models (~42 MB) from disk?')) return;
+    try {
+      const data = await apiRequest('/api/whisper/diarization/models', { method: 'DELETE' });
+      whisperState.diarization = data.diarization;
+      renderDiarizationUI();
+    } catch (err) {
+      showAlert(`Could not delete diarization models: ${err.message}`);
+    }
+  });
 
   // --- Server-Sent Events (SSE) ---
   function connectSSE() {
@@ -2242,6 +2442,16 @@
     es.addEventListener('whisperDownload', (ev) => {
       whisperState.download = JSON.parse(ev.data);
       renderWhisperUI();
+    });
+
+    es.addEventListener('whisperDiarization', (ev) => {
+      whisperState.diarization = JSON.parse(ev.data);
+      renderDiarizationUI();
+    });
+
+    es.addEventListener('whisperHardware', (ev) => {
+      whisperState.hardware = JSON.parse(ev.data);
+      renderHardwareInfo();
     });
 
     es.addEventListener('whisperQueue', (ev) => {

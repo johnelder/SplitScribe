@@ -253,6 +253,8 @@ function buildRunningTranscript({ sessionId, recordingsDir, recorder, whisper, s
             sessionFormatted: formatDurationMs(absStartMs),
             sessionEndFormatted: formatDurationMs(absEndMs),
             wallTime: formatWallTime(sessionStartMs + absStartMs),
+            speaker: chunk.speaker || null,
+            speakerChanged: Boolean(chunk.speakerChanged),
             text: cleanText,
           });
         }
@@ -328,10 +330,24 @@ function buildRunningTranscript({ sessionId, recordingsDir, recorder, whisper, s
     (i) => i.kind === 'mark' && (i.eventType === 'QUIET_SPLIT' || i.eventType === 'MANUAL_SPLIT')
   ).length;
 
+  const speakerNames = sessionMeta?.speakerNames || {};
+  const speakerSet = new Set();
+  let lastSpeaker = null;
+  for (const item of items) {
+    if (item.kind === 'speech' && item.speaker) {
+      speakerSet.add(item.speaker);
+      item.speakerLabel = speakerNames[item.speaker] || item.speaker;
+      item.speakerChanged = Boolean(lastSpeaker && lastSpeaker !== item.speaker);
+      lastSpeaker = item.speaker;
+    }
+  }
+
   return {
     sessionId: safeSessionId,
     sessionName: sessionMeta?.name || timingLog?.sessionName || safeSessionId,
     sessionNotes: sessionMeta?.notes || '',
+    speakerNames,
+    speakers: Array.from(speakerSet).sort(),
     isActive: isActiveSession,
     deviceName: timingLog?.device?.name || (isActiveSession ? recorder.device?.name : null),
     sessionStartIso: new Date(sessionStartMs).toISOString(),
@@ -386,7 +402,9 @@ function formatRunningTranscriptText(rt, { includeSplits = true, includeLimitMar
     }
 
     if (item.kind === 'speech') {
-      lines.push(`[${item.sessionFormatted} | ${item.wallTime} | Part #${item.partNumber}] ${item.text}`);
+      const spk = item.speakerLabel || item.speaker;
+      const spkTag = spk ? ` [${spk}]` : '';
+      lines.push(`[${item.sessionFormatted} | ${item.wallTime} | Part #${item.partNumber}]${spkTag} ${item.text}`);
       continue;
     }
 

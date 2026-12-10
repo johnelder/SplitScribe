@@ -12,6 +12,12 @@ const {
   listModelsWithStatus,
   deleteDownloadedModel,
 } = require('./whisperConfig');
+const { detectHardware, resolveWhisperDevice } = require('./hardware');
+const {
+  getDiarizationModelStatus,
+  downloadDiarizationModels,
+  deleteDiarizationModels,
+} = require('./diarizer');
 
 const DTYPE_SUFFIX = {
   fp32: '',
@@ -185,6 +191,23 @@ class WhisperService extends EventEmitter {
       error: null,
     };
 
+    this.diarizationDownloadState = {
+      active: false,
+      file: null,
+      progress: 0,
+      overallPct: 0,
+      status: 'idle',
+      error: null,
+    };
+
+    this.hardware = null;
+    detectHardware()
+      .then((hw) => {
+        this.hardware = hw;
+        this.emit('hardware', hw);
+      })
+      .catch(() => {});
+
     this.queue = []; // Array<{ filename, filePath, reason, queuedAt }>
     this.activeJob = null;
     this.recentCompleted = [];
@@ -286,7 +309,12 @@ class WhisperService extends EventEmitter {
       config: { ...this.config },
       models: listModelsWithStatus(),
       languages: LANGUAGES,
+      hardware: this.hardware,
       download: { ...this.downloadState },
+      diarization: {
+        status: getDiarizationModelStatus(),
+        download: { ...this.diarizationDownloadState },
+      },
       queue: {
         activeJob: this.activeJob,
         pending: this.queue.map((j) => ({
@@ -425,6 +453,85 @@ class WhisperService extends EventEmitter {
     return models;
   }
 
+  async downloadDiarization() {
+    if (this.diarizationDownloadState.active) {
+      throw new Error('Diarization models are already downloading.');
+    }
+
+    this.diarizationDownloadState = {
+      active: true,
+      file: 'Preparing…',
+      progress: 0,
+      overallPct: 0,
+      status: 'downloading',
+      error: null,
+    };
+    this.emit('diarization', this.getState().diarization);
+
+    try {
+      await downloadDiarizationModels({
+        onProgress: (p) => {
+          this.diarizationDownloadState = {
+            active: true,
+            file: p.file,
+            progress: p.progress,
+            overallPct: p.overallPct,
+            status: 'downloading',
+            error: null,
+          };
+          this.emit('diarization', this.getState().diarization);
+        },
+      });
+
+      this.diarizationDownloadState = {
+        active: false,
+        file: null,
+        progress: 100,
+        overallPct: 100,
+        status: 'ready',
+        error: null,
+      };
+      const diarState = this.getState().diarization;
+      this.emit('diarization', diarState);
+      return diarState;
+    } catch (err) {
+      this.diarizationDownloadState = {
+        active: false,
+        file: null,
+        progress: 0,
+        overallPct: 0,
+        status: 'error',
+        error: err.message,
+      };
+      this.emit('diarization', this.getState().diarization);
+      throw err;
+    }
+  }
+
+  deleteDiarization() {
+    if (this.diarizationDownloadState.active) {
+      throw new Error('Cannot delete diarization models while downloading.');
+    }
+    if (this.activeJob && this.config.diarizationEnabled) {
+      throw new Error('Cannot delete diarization models while transcribing.');
+    }
+    if (this.worker) {
+      this._killWorker();
+    }
+    deleteDiarizationModels();
+    this.diarizationDownloadState = {
+      active: false,
+      file: null,
+      progress: 0,
+      overallPct: 0,
+      status: 'idle',
+      error: null,
+    };
+    const diarState = this.getState().diarization;
+    this.emit('diarization', diarState);
+    return diarState;
+  }
+
   readTranscript(wavFilename) {
     const safeName = path.basename(wavFilename || '');
     const jsonPath = getTranscriptJsonPath(this.recordingsDir, safeName);
@@ -494,27 +601,37 @@ class WhisperService extends EventEmitter {
       this.emit('queue', this.getState().queue);
 
       try {
-        // Stream-download to disk first only if the selected model + precision isn't cached yet
+        // Stream-download Whisper model to disk first only if not cached yet
         if (!isModelDtypeDownloaded(job.config.modelId, job.config.dtype) && !this.downloadState.active) {
           await this.downloadModel(job.config.modelId, { dtype: job.config.dtype });
         }
 
+        // Stream-download speaker diarization models (~42 MB) if enabled & not cached yet
+        if (job.config.diarizationEnabled && !getDiarizationModelStatus().downloaded && !this.diarizationDownloadState.active) {
+          await this.downloadDiarization();
+        }
+
+        const resolvedDevice = await resolveWhisperDevice(job.config.device, {
+          hardware: this.hardware,
+        });
+        const effectiveConfig = { ...job.config, device: resolvedDevice };
+
         let result;
-        let usedDevice = job.config.device;
+        let usedDevice = resolvedDevice;
         try {
           result = await this._callWorker('transcribe', {
             filePath: job.filePath,
             filename: job.filename,
-            config: job.config,
+            config: effectiveConfig,
           });
         } catch (firstErr) {
           // If a GPU backend (dml/webgpu) fails or crashes natively,
           // automatically retry in a fresh isolated worker on CPU so transcription still succeeds.
-          if (job.config.device !== 'cpu') {
+          if (resolvedDevice !== 'cpu') {
             this.emit('deviceFallback', {
               filename: job.filename,
               modelId: job.config.modelId,
-              fromDevice: job.config.device,
+              fromDevice: resolvedDevice,
               toDevice: 'cpu',
               reason: firstErr.message,
             });
@@ -522,7 +639,7 @@ class WhisperService extends EventEmitter {
             result = await this._callWorker('transcribe', {
               filePath: job.filePath,
               filename: job.filename,
-              config: { ...job.config, device: 'cpu' },
+              config: { ...effectiveConfig, device: 'cpu' },
             });
           } else {
             throw firstErr;
@@ -534,8 +651,16 @@ class WhisperService extends EventEmitter {
           modelId: result.modelId,
           dtype: job.config.dtype,
           device: result.device || usedDevice,
+          requestedDevice: job.config.device,
           language: job.config.language,
           task: job.config.task,
+          diarizationEnabled: Boolean(job.config.diarizationEnabled),
+          speakers: Array.isArray(result.speakers) ? result.speakers : [],
+          diarizationSegments: Array.isArray(result.diarizationSegments)
+            ? result.diarizationSegments
+            : [],
+          diarizationMs: result.diarizationMs || 0,
+          diarizationError: result.diarizationError || null,
           text: result.text,
           chunks: result.chunks,
           audioDurationMs: result.audioDurationMs,
@@ -553,7 +678,10 @@ class WhisperService extends EventEmitter {
           for (const chunk of transcriptData.chunks) {
             const start = Array.isArray(chunk.timestamp) ? chunk.timestamp[0] : 0;
             const end = Array.isArray(chunk.timestamp) ? chunk.timestamp[1] : start;
-            txtLines.push(`[${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}] ${chunk.text}`);
+            const spkTag = chunk.speaker ? `[${chunk.speaker}] ` : '';
+            txtLines.push(
+              `[${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}] ${spkTag}${chunk.text}`
+            );
           }
         } else {
           txtLines.push(transcriptData.text);

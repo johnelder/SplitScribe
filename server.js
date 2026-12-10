@@ -11,6 +11,7 @@ const {
   testLlmConnection,
 } = require('./src/llmConfig');
 const { WhisperService } = require('./src/whisperService');
+const { detectHardware } = require('./src/hardware');
 const { SessionStore } = require('./src/sessionStore');
 const {
   buildRunningTranscript,
@@ -149,16 +150,25 @@ recorder.on('partClosed', (partMeta) => {
 whisper.on('config', (cfg) => broadcast('whisperConfig', cfg));
 whisper.on('models', (models) => broadcast('whisperModels', models));
 whisper.on('download', (dl) => broadcast('whisperDownload', dl));
+whisper.on('diarization', (diar) => broadcast('whisperDiarization', diar));
+whisper.on('hardware', (hw) => broadcast('whisperHardware', hw));
 whisper.on('queue', (q) => broadcast('whisperQueue', q));
 whisper.on('transcript', (data) => {
   const preview = data.text ? `"${data.text.slice(0, 110)}${data.text.length > 110 ? '…' : ''}"` : '(no speech detected)';
+  const spkNote =
+    Array.isArray(data.speakers) && data.speakers.length > 0
+      ? ` · ${data.speakers.length} speaker${data.speakers.length === 1 ? '' : 's'}`
+      : '';
   recorder.logEvent(
     'WHISPER_TRANSCRIBED',
-    `Transcribed ${data.filename} in ${(data.processingMs / 1000).toFixed(1)}s — ${preview}`,
+    `Transcribed ${data.filename} in ${(data.processingMs / 1000).toFixed(1)}s (${data.device}${spkNote}) — ${preview}`,
     {
       filename: data.filename,
       modelId: data.modelId,
+      device: data.device,
+      speakers: data.speakers || [],
       processingMs: data.processingMs,
+      diarizationMs: data.diarizationMs || 0,
       audioDurationMs: data.audioDurationMs,
       chunkCount: data.chunks ? data.chunks.length : 0,
     }
@@ -188,6 +198,9 @@ app.get('/', async (_req, res) => {
   } catch (err) {
     deviceError = err.message;
   }
+
+  const hardware = await detectHardware().catch(() => null);
+  whisper.hardware = hardware;
 
   res.render('index', {
     devices,
@@ -376,9 +389,45 @@ app.post('/api/llm/test', async (req, res) => {
   }
 });
 
-// --- Whisper AI Routes ---
-app.get('/api/whisper/state', (_req, res) => {
+// --- Whisper AI, Hardware Detection & Speaker Diarization Routes ---
+app.get('/api/hardware', async (req, res) => {
+  try {
+    const hardware = await detectHardware({ force: req.query.refresh === '1' });
+    whisper.hardware = hardware;
+    res.json({ ok: true, hardware });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/whisper/state', async (_req, res) => {
+  if (!whisper.hardware) {
+    whisper.hardware = await detectHardware().catch(() => null);
+  }
   res.json({ ok: true, state: whisper.getState() });
+});
+
+app.post('/api/whisper/diarization/download', (_req, res) => {
+  if (whisper.diarizationDownloadState.active) {
+    return res.status(409).json({ ok: false, error: 'Diarization models are already downloading.' });
+  }
+  whisper.downloadDiarization().catch(() => {
+    // Error emitted via SSE
+  });
+  res.status(202).json({
+    ok: true,
+    started: true,
+    diarization: whisper.getState().diarization,
+  });
+});
+
+app.delete('/api/whisper/diarization/models', (_req, res) => {
+  try {
+    const diarization = whisper.deleteDiarization();
+    res.json({ ok: true, diarization });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
 });
 
 app.post('/api/whisper/config', (req, res) => {
@@ -490,8 +539,8 @@ app.get('/api/sessions/:sessionId', (req, res) => {
 
 function handleUpdateSession(req, res) {
   try {
-    const { name, notes } = req.body || {};
-    const updated = sessionStore.updateSession(req.params.sessionId, { name, notes });
+    const { name, notes, speakerNames } = req.body || {};
+    const updated = sessionStore.updateSession(req.params.sessionId, { name, notes, speakerNames });
     if (recorder.state !== 'idle' && recorder.sessionId === updated.sessionId) {
       recorder.sessionName = updated.name;
       broadcast('status', recorder.getStatus());

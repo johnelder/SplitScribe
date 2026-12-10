@@ -105,7 +105,7 @@ const LANGUAGES = [
 ];
 
 const VALID_DTYPES = ['q8', 'q4', 'fp32', 'fp16'];
-const VALID_DEVICES = ['cpu', 'webgpu', 'dml'];
+const VALID_DEVICES = ['auto', 'cpu', 'webgpu', 'dml'];
 const VALID_TASKS = ['transcribe', 'translate'];
 
 function getDefaultWhisperConfig() {
@@ -114,12 +114,15 @@ function getDefaultWhisperConfig() {
     autoTranscribe: true,
     modelId: 'onnx-community/whisper-base.en',
     dtype: 'q8',
-    device: 'cpu',
+    device: 'auto',
     language: 'auto',
     task: 'transcribe',
     returnTimestamps: true,
     chunkLengthS: 30,
     strideLengthS: 5,
+    diarizationEnabled: false,
+    diarizationNumSpeakers: 0, // 0 = auto-detect
+    diarizationThreshold: 0.5,
     updatedAt: null,
   };
 }
@@ -155,6 +158,18 @@ function normalizeWhisperConfig(input = {}, existing = null) {
       ? Math.round(parsedStride)
       : Math.min(base.strideLengthS, chunkLengthS - 1);
 
+  const parsedNumSpk = Number(input.diarizationNumSpeakers);
+  const diarizationNumSpeakers =
+    Number.isFinite(parsedNumSpk) && parsedNumSpk >= 0 && parsedNumSpk <= 12
+      ? Math.round(parsedNumSpk)
+      : base.diarizationNumSpeakers;
+
+  const parsedDiarThresh = Number(input.diarizationThreshold);
+  const diarizationThreshold =
+    Number.isFinite(parsedDiarThresh) && parsedDiarThresh >= 0.15 && parsedDiarThresh <= 0.95
+      ? Number(parsedDiarThresh.toFixed(2))
+      : base.diarizationThreshold;
+
   return {
     enabled: input.enabled !== undefined ? Boolean(input.enabled) : Boolean(base.enabled),
     autoTranscribe:
@@ -172,6 +187,12 @@ function normalizeWhisperConfig(input = {}, existing = null) {
         : Boolean(base.returnTimestamps),
     chunkLengthS,
     strideLengthS,
+    diarizationEnabled:
+      input.diarizationEnabled !== undefined
+        ? Boolean(input.diarizationEnabled)
+        : Boolean(base.diarizationEnabled),
+    diarizationNumSpeakers,
+    diarizationThreshold,
     updatedAt: new Date().toISOString(),
   };
 }

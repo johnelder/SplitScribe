@@ -1,11 +1,17 @@
 const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
 const ffmpegPath = require('ffmpeg-static');
+const { getDiarizationPaths, alignChunksWithSpeakers } = require('./diarizer');
 
 const MODELS_DIR = process.env.WHISPER_MODELS_DIR || null;
 
 let transformersModulePromise = null;
 let loadedPipeline = null;
 let loadedKey = null;
+
+let loadedDiarizer = null;
+let loadedDiarizerKey = null;
 
 async function getTransformers() {
   if (!transformersModulePromise) {
@@ -90,6 +96,55 @@ async function loadPipeline({ modelId, dtype = 'q8', device = 'cpu' }) {
   return transcriber;
 }
 
+function getDiarizer({ numSpeakers = 0, threshold = 0.5 }) {
+  const paths = getDiarizationPaths();
+  if (!fs.existsSync(paths.segmentation) || !fs.existsSync(paths.embedding)) {
+    throw new Error('Speaker diarization models are not downloaded yet.');
+  }
+
+  const numClusters = Number(numSpeakers) > 0 ? Math.round(Number(numSpeakers)) : -1;
+  const clusterThreshold = Number.isFinite(Number(threshold)) ? Number(threshold) : 0.5;
+  const key = `${paths.segmentation}|${paths.embedding}`;
+
+  if (loadedDiarizer && loadedDiarizerKey === key) {
+    loadedDiarizer.setConfig({
+      clustering: {
+        numClusters,
+        threshold: clusterThreshold,
+      },
+    });
+    return loadedDiarizer;
+  }
+
+  const sherpa = require('sherpa-onnx-node');
+  const threads = Math.max(1, Math.min(4, Math.floor((os.cpus()?.length || 2) / 2)));
+
+  loadedDiarizer = new sherpa.OfflineSpeakerDiarization({
+    segmentation: {
+      pyannote: {
+        model: paths.segmentation,
+      },
+      numThreads: threads,
+      provider: 'cpu',
+      debug: 0,
+    },
+    embedding: {
+      model: paths.embedding,
+      numThreads: threads,
+      provider: 'cpu',
+      debug: 0,
+    },
+    clustering: {
+      numClusters,
+      threshold: clusterThreshold,
+    },
+    minDurationOn: 0.3,
+    minDurationOff: 0.5,
+  });
+  loadedDiarizerKey = key;
+  return loadedDiarizer;
+}
+
 process.on('message', async (msg) => {
   const { id, type, payload } = msg || {};
 
@@ -100,6 +155,8 @@ process.on('message', async (msg) => {
       }
       loadedPipeline = null;
       loadedKey = null;
+      loadedDiarizer = null;
+      loadedDiarizerKey = null;
       if (process.send) process.send({ id, ok: true, result: { unloaded: true } });
       return;
     }
@@ -126,6 +183,9 @@ process.on('message', async (msg) => {
               filename,
               text: '',
               chunks: [],
+              speakers: [],
+              diarizationSegments: [],
+              diarizationMs: 0,
               audioDurationMs,
               processingMs: Date.now() - startTime,
               modelId: config.modelId,
@@ -137,10 +197,11 @@ process.on('message', async (msg) => {
       }
 
       const isEnglishOnly = config.modelId.endsWith('.en');
+      const needTimestamps = Boolean(config.returnTimestamps || config.diarizationEnabled);
       const opts = {
         chunk_length_s: config.chunkLengthS || 30,
         stride_length_s: config.strideLengthS ?? 5,
-        return_timestamps: Boolean(config.returnTimestamps),
+        return_timestamps: needTimestamps,
       };
 
       if (!isEnglishOnly) {
@@ -152,12 +213,36 @@ process.on('message', async (msg) => {
 
       const output = await transcriber(audio, opts);
       const text = (output && typeof output.text === 'string' ? output.text : '').trim();
-      const chunks = Array.isArray(output?.chunks)
+      let chunks = Array.isArray(output?.chunks)
         ? output.chunks.map((c) => ({
             timestamp: c.timestamp,
             text: (c.text || '').trim(),
           }))
         : [];
+
+      let speakers = [];
+      let diarizationSegments = [];
+      let diarizationMs = 0;
+      let diarizationError = null;
+
+      // Optional pure-ONNX speaker diarization (sherpa-onnx-node) on the same 16kHz Float32Array
+      if (config.diarizationEnabled) {
+        const diarStart = Date.now();
+        try {
+          const diarizer = getDiarizer({
+            numSpeakers: config.diarizationNumSpeakers,
+            threshold: config.diarizationThreshold,
+          });
+          const rawSegments = diarizer.process(audio);
+          const aligned = alignChunksWithSpeakers(chunks, rawSegments);
+          chunks = aligned.chunks;
+          speakers = aligned.speakers;
+          diarizationSegments = aligned.diarizationSegments;
+          diarizationMs = Date.now() - diarStart;
+        } catch (dErr) {
+          diarizationError = dErr && dErr.message ? dErr.message : String(dErr);
+        }
+      }
 
       if (process.send) {
         process.send({
@@ -167,6 +252,10 @@ process.on('message', async (msg) => {
             filename,
             text,
             chunks,
+            speakers,
+            diarizationSegments,
+            diarizationMs,
+            diarizationError,
             audioDurationMs,
             processingMs: Date.now() - startTime,
             modelId: config.modelId,

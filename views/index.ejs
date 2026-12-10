@@ -351,6 +351,7 @@
         </div>
 
         <div id="rtSummaryStrip" class="rt-summary hidden"></div>
+        <div id="rtSpeakersBar" class="rt-speakers-bar hidden"></div>
         <div id="runningTranscriptBody" class="rt-stream">
           <div class="empty-state">Select a session to view its running transcript and marked times.</div>
         </div>
@@ -499,8 +500,18 @@
       </div>
 
       <div class="modal-body">
+        <!-- Auto-Detected Hardware Banner -->
+        <div class="hardware-card" id="hardwareCard">
+          <div class="hardware-card-top">
+            <strong>Detected Hardware</strong>
+            <button type="button" class="btn btn-ghost btn-sm" id="refreshHardwareBtn">↻ Re-detect</button>
+          </div>
+          <div class="hardware-details mono" id="hardwareDetails">Detecting local CPU &amp; GPU…</div>
+          <div class="hint" id="hardwareReason"></div>
+        </div>
+
         <div class="whisper-info-tip">
-          <strong>Piece-by-piece processing:</strong> Whisper runs in a dedicated background worker on each saved 20 MB quiet-split WAV file so live recording never drops frames and sentences aren't cut mid-word.
+          <strong>Piece-by-piece processing:</strong> Whisper runs in an isolated background process on each saved 20 MB quiet-split WAV file so live recording never drops frames and sentences aren't cut mid-word.
         </div>
 
         <div class="whisper-toggles-row">
@@ -552,8 +563,9 @@
             <div class="field">
               <label for="whisperDevice">Compute Device</label>
               <select id="whisperDevice" class="input">
+                <option value="auto" <%= whisperState.config.device === 'auto' ? 'selected' : '' %>>Auto-detect (Recommended — picks best local GPU/CPU)</option>
+                <option value="webgpu" <%= whisperState.config.device === 'webgpu' ? 'selected' : '' %>>WebGPU GPU (NVIDIA RTX — stable with q8/q4/fp32)</option>
                 <option value="cpu" <%= whisperState.config.device === 'cpu' ? 'selected' : '' %>>CPU (Stable for all models &amp; precisions)</option>
-                <option value="webgpu" <%= whisperState.config.device === 'webgpu' ? 'selected' : '' %>>WebGPU GPU (Recommended for NVIDIA RTX — works with q8/q4/fp32)</option>
                 <option value="dml" <%= whisperState.config.device === 'dml' ? 'selected' : '' %>>DirectML GPU (Experimental — auto-falls back to CPU)</option>
               </select>
             </div>
@@ -592,6 +604,66 @@
               <input type="checkbox" id="whisperReturnTimestamps" <%= whisperState.config.returnTimestamps ? 'checked' : '' %> />
               <span>Include segment timestamps</span>
             </label>
+          </div>
+        </div>
+
+        <!-- Speaker Diarization Section (Pure Node.js sherpa-onnx) -->
+        <div class="modal-section diarization-section">
+          <div class="section-label-row">
+            <h3>3. Speaker Diarization (Detect Speaker Changes)</h3>
+            <span class="hint">Pure Node.js ONNX (<code>sherpa-onnx</code>) · Zero Python / No HF Token</span>
+          </div>
+
+          <div class="diar-model-card">
+            <div class="diar-model-info">
+              <div class="model-title-line">
+                <span>Pyannote 3.0 Segmentation + NeMo TitaNet Embeddings</span>
+                <span class="model-tag" id="diarModelBadge">Checking…</span>
+              </div>
+              <div class="model-desc">Labels each spoken segment as <code>SPEAKER_00</code>, <code>SPEAKER_01</code>, etc. Click any speaker label in the Running Transcript to assign real names.</div>
+            </div>
+            <div class="model-row-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="downloadDiarBtn">Download (~42 MB)</button>
+              <button type="button" class="btn btn-danger-ghost btn-sm hidden" id="deleteDiarBtn">Delete</button>
+            </div>
+          </div>
+
+          <div id="diarDownloadBox" class="whisper-download-box hidden">
+            <div class="progress-header">
+              <strong id="diarDownloadTitle">Downloading diarization models…</strong>
+              <span class="mono" id="diarDownloadPct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="diarDownloadBar" style="width: 0%"></div>
+            </div>
+            <div class="hint mono" id="diarDownloadFile"></div>
+          </div>
+
+          <div class="whisper-toggles-row">
+            <label class="toggle-chip">
+              <input type="checkbox" id="diarizationEnabled" <%= whisperState.config.diarizationEnabled ? 'checked' : '' %> />
+              <span>Enable Speaker Diarization during transcription</span>
+            </label>
+          </div>
+
+          <div class="whisper-settings-grid">
+            <div class="field">
+              <label for="diarizationNumSpeakers">Number of Speakers</label>
+              <select id="diarizationNumSpeakers" class="input">
+                <option value="0" <%= (whisperState.config.diarizationNumSpeakers || 0) === 0 ? 'selected' : '' %>>Auto-detect speakers</option>
+                <option value="2" <%= whisperState.config.diarizationNumSpeakers === 2 ? 'selected' : '' %>>2 speakers</option>
+                <option value="3" <%= whisperState.config.diarizationNumSpeakers === 3 ? 'selected' : '' %>>3 speakers</option>
+                <option value="4" <%= whisperState.config.diarizationNumSpeakers === 4 ? 'selected' : '' %>>4 speakers</option>
+                <option value="5" <%= whisperState.config.diarizationNumSpeakers === 5 ? 'selected' : '' %>>5 speakers</option>
+                <option value="6" <%= whisperState.config.diarizationNumSpeakers === 6 ? 'selected' : '' %>>6 speakers</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="diarizationThreshold">Clustering Threshold <strong id="diarThresholdVal"><%= whisperState.config.diarizationThreshold ?? 0.5 %></strong></label>
+              <input type="range" id="diarizationThreshold" class="slider" min="0.2" max="0.9" step="0.05" value="<%= whisperState.config.diarizationThreshold ?? 0.5 %>" />
+              <span class="hint">Lower = more sensitive to voice changes · Higher = merges similar voices</span>
+            </div>
           </div>
         </div>
       </div>

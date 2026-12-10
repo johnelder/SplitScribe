@@ -63,6 +63,7 @@ class SessionStore {
         sessionId: safeId,
         name: (name && String(name).trim()) || defaultNameForSessionId(safeId),
         notes: typeof notes === 'string' ? notes.trim() : '',
+        speakerNames: {},
         createdAt: now,
         updatedAt: now,
       };
@@ -104,6 +105,7 @@ class SessionStore {
       sessionId,
       name: cleanName,
       notes: cleanNotes,
+      speakerNames: {},
       createdAt: now,
       updatedAt: now,
     };
@@ -111,7 +113,7 @@ class SessionStore {
     return { ...this.sessions[sessionId] };
   }
 
-  updateSession(sessionId, { name, notes } = {}) {
+  updateSession(sessionId, { name, notes, speakerNames } = {}) {
     const safeId = String(sessionId || '').replace(/[^0-9A-Za-z_-]/g, '');
     if (!safeId) throw new Error('Invalid session ID.');
     // Auto-register discovered session if not yet in sessions.json
@@ -123,6 +125,20 @@ class SessionStore {
     }
     if (typeof notes === 'string') {
       this.sessions[safeId].notes = notes.trim().slice(0, 500);
+    }
+    if (speakerNames && typeof speakerNames === 'object') {
+      const nextMap = { ...(this.sessions[safeId].speakerNames || {}) };
+      for (const [k, v] of Object.entries(speakerNames)) {
+        const cleanKey = String(k || '').trim().slice(0, 40);
+        if (!cleanKey) continue;
+        const cleanVal = String(v || '').trim().slice(0, 60);
+        if (cleanVal) {
+          nextMap[cleanKey] = cleanVal;
+        } else {
+          delete nextMap[cleanKey];
+        }
+      }
+      this.sessions[safeId].speakerNames = nextMap;
     }
     this.sessions[safeId].updatedAt = new Date().toISOString();
     this._saveMeta();
