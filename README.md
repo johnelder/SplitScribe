@@ -6,6 +6,8 @@ SplitScribe discovers local audio capture devices on the host machine, records 1
 
 > **Open-Source & Self-Hosted:** This repository is the free, open-source edition designed to run locally or on a workstation/home server—exposing granular dBFS threshold controls, real-time SSE telemetry, PM2 process management, full REST/SSE APIs, and direct Whisper/CUDA tuning.
 
+![SplitScribe live recording dashboard showing device selection, 20 MB quiet-split monitor, dBFS VU meter, and rolling timeline](docs/screenshot.jpg)
+
 ---
 
 ## Features
@@ -84,8 +86,10 @@ splitscribe/
 ├── views/
 │   └── index.ejs                # Main UI, Session bar, 2-tab Section 4, LLM panel & modals
 ├── public/
-│   ├── css/style.css            # Dark studio & document-sheet styling
+│   ├── css/style.css            # Single tokenized CSS stylesheet (Midnight, Amber, Daylight themes)
 │   └── js/app.js                # SSE client, meters/canvas, localStorage sync, modals, Document view
+├── docs/
+│   └── screenshot.jpg           # Application screenshot used in README.md
 ├── .venv-cuda/                  # Optional local Python venv for Native CUDA faster-whisper (gitignored)
 ├── recordings/                  # Session folders + sessions.json (gitignored)
 │   ├── sessions.json
