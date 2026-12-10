@@ -14,7 +14,14 @@
     llm: 'pieceRecorder.llmConfig.v1',
     whisper: 'pieceRecorder.whisperConfig.v1',
     ui: 'pieceRecorder.ui.v1',
+    theme: 'pieceRecorder.theme.v1',
   };
+
+  const THEMES = [
+    { id: 'midnight', label: '◐ Midnight' },
+    { id: 'amber', label: '◈ Amber' },
+    { id: 'daylight', label: '☀ Daylight' },
+  ];
 
   const DEFAULT_RECORDER_SETTINGS = {
     deviceId: '',
@@ -32,6 +39,8 @@
   const headerRecDot = document.getElementById('headerRecDot');
   const sseStatus = document.getElementById('sseStatus');
   const stateBadge = document.getElementById('stateBadge');
+  const themeToggleBtn = document.getElementById('themeToggleBtn');
+  const themeToggleLabel = document.getElementById('themeToggleLabel');
   const alertBanner = document.getElementById('alertBanner');
 
   const deviceSelect = document.getElementById('deviceSelect');
@@ -67,9 +76,8 @@
   const quietHoldText = document.getElementById('quietHoldText');
 
   const levelTextEl = document.getElementById('levelText');
-  const vuBarEl = document.getElementById('vuBar');
-  const vuPeakEl = document.getElementById('vuPeak');
-  const vuThresholdLineEl = document.getElementById('vuThresholdLine');
+  const vuCanvas = document.getElementById('vuCanvas');
+  const vuCtx = vuCanvas.getContext('2d');
 
   const levelCanvas = document.getElementById('levelCanvas');
   const canvasCtx = levelCanvas.getContext('2d');
@@ -556,9 +564,85 @@
     alertBanner.classList.remove('hidden');
   }
 
+  let lastVuRmsDb = -96;
+  let lastVuPeakDb = -96;
+  let lastVuThresholdDb = -40;
+
+  function cssVar(name, fallback = '') {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  }
+
+  function applyTheme(themeId, { save = true } = {}) {
+    const entry = THEMES.find((t) => t.id === themeId) || THEMES[0];
+    document.documentElement.setAttribute('data-theme', entry.id);
+    if (themeToggleLabel) {
+      themeToggleLabel.textContent = entry.label;
+    }
+    if (save) {
+      try {
+        window.localStorage.setItem(STORAGE_KEYS.theme, entry.id);
+      } catch (_e) {
+        // ignore storage errors
+      }
+    }
+    drawVuMeter();
+    drawTimeline();
+  }
+
+  function cycleTheme() {
+    const currentId = document.documentElement.getAttribute('data-theme') || THEMES[0].id;
+    const idx = THEMES.findIndex((t) => t.id === currentId);
+    const next = THEMES[(idx + 1) % THEMES.length];
+    applyTheme(next.id, { save: true });
+  }
+
+  function loadSavedTheme() {
+    let saved = THEMES[0].id;
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEYS.theme);
+      if (raw && THEMES.some((t) => t.id === raw)) {
+        saved = raw;
+      }
+    } catch (_e) {
+      // ignore
+    }
+    applyTheme(saved, { save: false });
+  }
+
+  function drawVuMeter() {
+    const w = vuCanvas.width;
+    const h = vuCanvas.height;
+    vuCtx.clearRect(0, 0, w, h);
+
+    // Level gradient bar using theme CSS variables
+    const rmsW = (dbToPct(lastVuRmsDb) / 100) * w;
+    if (rmsW > 0) {
+      const grad = vuCtx.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0, cssVar('--green', '#10b981'));
+      grad.addColorStop(0.55, cssVar('--green-bright', '#22c55e'));
+      grad.addColorStop(0.82, cssVar('--amber', '#f59e0b'));
+      grad.addColorStop(1, cssVar('--red', '#ef4444'));
+      vuCtx.fillStyle = grad;
+      vuCtx.fillRect(0, 0, rmsW, h);
+    }
+
+    // Peak tick
+    const peakX = (dbToPct(lastVuPeakDb) / 100) * w;
+    if (peakX > 1) {
+      vuCtx.fillStyle = cssVar('--canvas-peak', '#ffffff');
+      vuCtx.fillRect(Math.min(w - 2, peakX), 0, 2, h);
+    }
+
+    // Quiet threshold indicator line
+    const threshX = (dbToPct(lastVuThresholdDb) / 100) * w;
+    vuCtx.fillStyle = cssVar('--amber', '#f59e0b');
+    vuCtx.fillRect(Math.max(0, Math.min(w - 2, threshX - 1)), 0, 2, h);
+  }
+
   function updateThresholdIndicator(db) {
     quietThresholdVal.textContent = `${db} dB`;
-    vuThresholdLineEl.style.left = `${dbToPct(db)}%`;
+    lastVuThresholdDb = Number(db);
+    drawVuMeter();
   }
 
   function updateStatusUI(status) {
@@ -613,7 +697,7 @@
     const curBytes = status.currentFileBytes || 0;
     const pct = maxBytes > 0 ? (curBytes / maxBytes) * 100 : 0;
     fileSizeTextEl.textContent = `${formatBytes(curBytes)} / ${formatBytes(maxBytes)} (${pct.toFixed(1)}%)`;
-    fileSizeBarEl.style.width = `${Math.min(100, pct)}%`;
+    fileSizeBarEl.value = Math.min(100, pct);
     fileSizeBarEl.classList.toggle('over-limit', curBytes >= maxBytes);
 
     // Quiet wait panel
@@ -624,7 +708,7 @@
         100,
         ((status.quietAccumulatedMs || 0) / (status.quietDurationMs || 400)) * 100
       );
-      quietHoldBar.style.width = `${holdPct}%`;
+      quietHoldBar.value = holdPct;
       quietHoldText.textContent = `${status.quietAccumulatedMs || 0} / ${status.quietDurationMs || 400} ms`;
     } else {
       quietWaitBanner.classList.add('hidden');
@@ -636,8 +720,8 @@
     levelTextEl.textContent = isIdle
       ? '-96.0 dBFS'
       : `${rmsDb.toFixed(1)} dBFS (peak ${peakDb.toFixed(1)})${status.isQuiet ? ' · QUIET' : ''}`;
-    vuBarEl.style.width = `${dbToPct(rmsDb)}%`;
-    vuPeakEl.style.left = `${dbToPct(peakDb)}%`;
+    lastVuRmsDb = rmsDb;
+    lastVuPeakDb = peakDb;
     updateThresholdIndicator(isIdle ? Number(quietThresholdInput.value) : (status.quietThresholdDb ?? Number(quietThresholdInput.value)));
   }
 
@@ -662,8 +746,17 @@
     const h = levelCanvas.height;
     canvasCtx.clearRect(0, 0, w, h);
 
+    const gridColor = cssVar('--canvas-grid', 'rgba(148, 163, 184, 0.12)');
+    const barColor = cssVar('--canvas-bar', 'rgba(59, 130, 246, 0.85)');
+    const barQuietColor = cssVar('--canvas-bar-quiet', 'rgba(59, 130, 246, 0.42)');
+    const waitColor = cssVar('--canvas-bar-wait', 'rgba(245, 158, 11, 0.8)');
+    const waitQuietColor = cssVar('--canvas-bar-wait-quiet', 'rgba(16, 185, 129, 0.85)');
+    const greenColor = cssVar('--green', '#10b981');
+    const amberColor = cssVar('--amber', '#f59e0b');
+    const cyanColor = cssVar('--cyan', '#06b6d4');
+
     // Background grid
-    canvasCtx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
+    canvasCtx.strokeStyle = gridColor;
     canvasCtx.lineWidth = 1;
     for (const db of [-20, -40, -60, -80]) {
       const y = h - (dbToPct(db) / 100) * h;
@@ -683,13 +776,9 @@
       const barH = (dbToPct(item.rmsDb) / 100) * h;
 
       if (item.state === 'waiting_for_quiet') {
-        canvasCtx.fillStyle = item.isQuiet
-          ? 'rgba(16, 185, 129, 0.85)'
-          : 'rgba(245, 158, 11, 0.78)';
+        canvasCtx.fillStyle = item.isQuiet ? waitQuietColor : waitColor;
       } else {
-        canvasCtx.fillStyle = item.isQuiet
-          ? 'rgba(59, 130, 246, 0.45)'
-          : 'rgba(59, 130, 246, 0.85)';
+        canvasCtx.fillStyle = item.isQuiet ? barQuietColor : barColor;
       }
 
       canvasCtx.fillRect(x, h - barH, Math.max(1.5, barStep - 0.5), barH);
@@ -698,10 +787,10 @@
       if (item.marker) {
         const color =
           item.marker.type === 'QUIET_SPLIT'
-            ? '#10b981'
+            ? greenColor
             : item.marker.type === 'SIZE_LIMIT_REACHED'
-              ? '#f59e0b'
-              : '#06b6d4';
+              ? amberColor
+              : cyanColor;
 
         canvasCtx.save();
         canvasCtx.strokeStyle = color;
@@ -725,14 +814,14 @@
     const threshDb = Number(quietThresholdInput.value);
     const threshY = h - (dbToPct(threshDb) / 100) * h;
     canvasCtx.save();
-    canvasCtx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
+    canvasCtx.strokeStyle = amberColor;
     canvasCtx.lineWidth = 1.5;
     canvasCtx.setLineDash([5, 4]);
     canvasCtx.beginPath();
     canvasCtx.moveTo(0, threshY);
     canvasCtx.lineTo(w, threshY);
     canvasCtx.stroke();
-    canvasCtx.fillStyle = 'rgba(245, 158, 11, 0.95)';
+    canvasCtx.fillStyle = amberColor;
     canvasCtx.font = '10px monospace';
     canvasCtx.fillText(`Quiet <= ${threshDb} dBFS`, 6, Math.max(12, threshY - 4));
     canvasCtx.restore();
@@ -1207,21 +1296,21 @@
       diarDownloadBox.classList.remove('hidden', 'error', 'ready');
       diarDownloadTitle.textContent = 'Downloading speaker diarization models…';
       diarDownloadPct.textContent = `${dl.overallPct || 0}%`;
-      diarDownloadBar.style.width = `${dl.overallPct || 0}%`;
+      diarDownloadBar.value = dl.overallPct || 0;
       diarDownloadFile.textContent = dl.file ? `File: ${dl.file} (${dl.progress || 0}%)` : '';
     } else if (dl.status === 'error' && dl.error) {
       diarDownloadBox.classList.remove('hidden', 'ready');
       diarDownloadBox.classList.add('error');
       diarDownloadTitle.textContent = 'Diarization download failed';
       diarDownloadPct.textContent = 'Error';
-      diarDownloadBar.style.width = '0%';
+      diarDownloadBar.value = 0;
       diarDownloadFile.textContent = dl.error;
     } else if (dl.status === 'ready') {
       diarDownloadBox.classList.remove('hidden', 'error');
       diarDownloadBox.classList.add('ready');
       diarDownloadTitle.textContent = 'Speaker diarization models ready';
       diarDownloadPct.textContent = '100%';
-      diarDownloadBar.style.width = '100%';
+      diarDownloadBar.value = 100;
       diarDownloadFile.textContent = 'Cached locally in models/diarization/';
     } else {
       diarDownloadBox.classList.add('hidden');
@@ -1266,21 +1355,21 @@
       whisperDownloadBox.classList.remove('hidden', 'error', 'ready');
       whisperDownloadTitle.textContent = `Downloading ${dl.modelId}…`;
       whisperDownloadPct.textContent = `${dl.overallPct || 0}%`;
-      whisperDownloadBar.style.width = `${dl.overallPct || 0}%`;
+      whisperDownloadBar.value = dl.overallPct || 0;
       whisperDownloadFile.textContent = dl.file ? `File: ${dl.file} (${dl.progress || 0}%)` : '';
     } else if (dl.status === 'error' && dl.error) {
       whisperDownloadBox.classList.remove('hidden', 'ready');
       whisperDownloadBox.classList.add('error');
       whisperDownloadTitle.textContent = `Download failed (${dl.modelId || ''})`;
       whisperDownloadPct.textContent = 'Error';
-      whisperDownloadBar.style.width = '0%';
+      whisperDownloadBar.value = 0;
       whisperDownloadFile.textContent = dl.error;
     } else if (dl.status === 'ready' && dl.modelId) {
       whisperDownloadBox.classList.remove('hidden', 'error');
       whisperDownloadBox.classList.add('ready');
       whisperDownloadTitle.textContent = `Model ready: ${dl.modelId}`;
       whisperDownloadPct.textContent = '100%';
-      whisperDownloadBar.style.width = '100%';
+      whisperDownloadBar.value = 100;
       whisperDownloadFile.textContent =
         dl.backend === 'cuda'
           ? 'Cached locally in models/faster-whisper/'
@@ -1550,6 +1639,7 @@
   }
 
   // --- Event Listeners ---
+  themeToggleBtn.addEventListener('click', cycleTheme);
   refreshDevicesBtn.addEventListener('click', refreshDevices);
   resetSettingsBtn.addEventListener('click', resetRecorderSettings);
   startBtn.addEventListener('click', startRecording);
@@ -2839,6 +2929,7 @@
   }
 
   // Initial render — restore saved settings from localStorage first
+  loadSavedTheme();
   loadRecorderSettings();
   loadLlmSettingsLocal();
   loadWhisperSettingsLocal();

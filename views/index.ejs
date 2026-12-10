@@ -4,6 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Piece Recorder — 20 MB Quiet-Split Audio Recorder</title>
+  <script>
+    (function () {
+      try {
+        var t = window.localStorage.getItem('pieceRecorder.theme.v1');
+        if (t === 'midnight' || t === 'amber' || t === 'daylight') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (_e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/public/css/style.css" />
 </head>
 <body>
@@ -25,6 +35,9 @@
         <span class="state-badge state-<%= status.state %>" id="stateBadge">
           <%= status.state === 'idle' ? 'IDLE' : status.state === 'waiting_for_quiet' ? 'WAITING FOR QUIET' : 'RECORDING' %>
         </span>
+        <button type="button" class="btn btn-theme-toggle" id="themeToggleBtn" title="Switch color theme (Midnight / Amber / Daylight)">
+          <span id="themeToggleLabel">◐ Midnight</span>
+        </button>
       </div>
     </header>
 
@@ -178,9 +191,7 @@
             <span>File Size Limit Progress</span>
             <span class="mono" id="fileSizeText">0.00 MB / 20.00 MB (0.0%)</span>
           </div>
-          <div class="progress-track">
-            <div class="progress-fill" id="fileSizeBar" style="width: 0%"></div>
-          </div>
+          <progress id="fileSizeBar" class="progress-meter" max="100" value="0"></progress>
           <div class="quiet-wait-banner hidden" id="quietWaitBanner">
             <div class="quiet-wait-top">
               <span class="pulse-dot"></span>
@@ -189,9 +200,7 @@
             </div>
             <div class="quiet-hold-row">
               <span>Quiet hold:</span>
-              <div class="quiet-hold-track">
-                <div class="quiet-hold-fill" id="quietHoldBar" style="width: 0%"></div>
-              </div>
+              <progress id="quietHoldBar" class="quiet-hold-meter" max="100" value="0"></progress>
               <span class="mono" id="quietHoldText">0 / 400 ms</span>
             </div>
           </div>
@@ -203,11 +212,7 @@
             <span>Input Level (RMS / Peak)</span>
             <span class="mono" id="levelText">-96.0 dBFS</span>
           </div>
-          <div class="vu-track">
-            <div class="vu-fill" id="vuBar" style="width: 0%"></div>
-            <div class="vu-peak" id="vuPeak" style="left: 0%"></div>
-            <div class="vu-threshold-line" id="vuThresholdLine" title="Quiet Threshold"></div>
-          </div>
+          <canvas id="vuCanvas" class="vu-canvas" width="600" height="18"></canvas>
           <div class="vu-scale mono">
             <span>-96</span>
             <span>-60</span>
@@ -228,7 +233,7 @@
               <span class="leg-item"><i class="leg-dot leg-marker"></i>Marker</span>
             </span>
           </div>
-          <canvas id="levelCanvas" width="640" height="110"></canvas>
+          <canvas id="levelCanvas" class="level-canvas" width="640" height="110"></canvas>
         </div>
       </section>
     </main>
@@ -554,9 +559,7 @@
             <strong id="whisperDownloadTitle">Downloading model…</strong>
             <span class="mono" id="whisperDownloadPct">0%</span>
           </div>
-          <div class="progress-track">
-            <div class="progress-fill" id="whisperDownloadBar" style="width: 0%"></div>
-          </div>
+          <progress id="whisperDownloadBar" class="progress-meter" max="100" value="0"></progress>
           <div class="hint mono" id="whisperDownloadFile"></div>
         </div>
 
@@ -673,9 +676,7 @@
               <strong id="diarDownloadTitle">Downloading diarization models…</strong>
               <span class="mono" id="diarDownloadPct">0%</span>
             </div>
-            <div class="progress-track">
-              <div class="progress-fill" id="diarDownloadBar" style="width: 0%"></div>
-            </div>
+            <progress id="diarDownloadBar" class="progress-meter" max="100" value="0"></progress>
             <div class="hint mono" id="diarDownloadFile"></div>
           </div>
 
