@@ -18,6 +18,10 @@ const {
   downloadDiarizationModels,
   deleteDiarizationModels,
 } = require('./diarizer');
+const {
+  resolveRecordingPath,
+  getTargetRecordingPath,
+} = require('./recordingPaths');
 
 const DTYPE_SUFFIX = {
   fp32: '',
@@ -50,14 +54,32 @@ function formatSrtTimestamp(seconds) {
   return `${hrs}:${mins}:${secs},${ms}`;
 }
 
-function getTranscriptJsonPath(recordingsDir, wavFilename) {
-  const base = wavFilename.replace(/\.wav$/i, '');
-  return path.join(recordingsDir, `${base}.transcript.json`);
+function getTranscriptJsonPath(recordingsDir, wavFilename, { forWrite = false } = {}) {
+  const safeWav = path.basename(String(wavFilename || ''));
+  const base = safeWav.replace(/\.wav$/i, '');
+  const jsonName = `${base}.transcript.json`;
+  if (forWrite) {
+    const existingWav = resolveRecordingPath(recordingsDir, safeWav);
+    if (existingWav) return path.join(existingWav.dir, jsonName);
+    return getTargetRecordingPath(recordingsDir, jsonName);
+  }
+  const existing = resolveRecordingPath(recordingsDir, jsonName);
+  if (existing) return existing.fullPath;
+  return getTargetRecordingPath(recordingsDir, jsonName);
 }
 
-function getTranscriptTxtPath(recordingsDir, wavFilename) {
-  const base = wavFilename.replace(/\.wav$/i, '');
-  return path.join(recordingsDir, `${base}.transcript.txt`);
+function getTranscriptTxtPath(recordingsDir, wavFilename, { forWrite = false } = {}) {
+  const safeWav = path.basename(String(wavFilename || ''));
+  const base = safeWav.replace(/\.wav$/i, '');
+  const txtName = `${base}.transcript.txt`;
+  if (forWrite) {
+    const existingWav = resolveRecordingPath(recordingsDir, safeWav);
+    if (existingWav) return path.join(existingWav.dir, txtName);
+    return getTargetRecordingPath(recordingsDir, txtName);
+  }
+  const existing = resolveRecordingPath(recordingsDir, txtName);
+  if (existing) return existing.fullPath;
+  return getTargetRecordingPath(recordingsDir, txtName);
 }
 
 function isModelDtypeDownloaded(modelId, dtype = 'q8') {
@@ -554,10 +576,11 @@ class WhisperService extends EventEmitter {
       throw new Error('Only .wav recording files can be transcribed.');
     }
 
-    const filePath = path.join(this.recordingsDir, safeName);
-    if (!fs.existsSync(filePath)) {
+    const resolved = resolveRecordingPath(this.recordingsDir, safeName);
+    if (!resolved) {
       throw new Error(`Recording file not found: ${safeName}`);
     }
+    const filePath = resolved.fullPath;
 
     const alreadyQueued =
       (this.activeJob && this.activeJob.filename === safeName) ||
@@ -669,8 +692,8 @@ class WhisperService extends EventEmitter {
           createdAt: new Date().toISOString(),
         };
 
-        const jsonPath = getTranscriptJsonPath(this.recordingsDir, job.filename);
-        const txtPath = getTranscriptTxtPath(this.recordingsDir, job.filename);
+        const jsonPath = getTranscriptJsonPath(this.recordingsDir, job.filename, { forWrite: true });
+        const txtPath = getTranscriptTxtPath(this.recordingsDir, job.filename, { forWrite: true });
         fs.writeFileSync(jsonPath, JSON.stringify(transcriptData, null, 2), 'utf8');
 
         const txtLines = [];

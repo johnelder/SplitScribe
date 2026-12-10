@@ -1,6 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 const { formatDurationMs, formatWallTime } = require('./recorder');
+const {
+  getSessionDir,
+  resolveRecordingPath,
+  listAllRecordingFiles,
+} = require('./recordingPaths');
 
 const PART_REGEX = /^rec_(\d{8}_\d{6}(?:_\d+)?)_part(\d+)\.wav$/i;
 
@@ -42,8 +47,9 @@ function listSessions({ recordingsDir, recorder, whisper }) {
   const sessionMap = new Map();
 
   if (fs.existsSync(recordingsDir)) {
-    const files = fs.readdirSync(recordingsDir);
-    for (const filename of files) {
+    const files = listAllRecordingFiles(recordingsDir);
+    for (const fileInfo of files) {
+      const filename = fileInfo.filename;
       const m = PART_REGEX.exec(filename);
       if (!m) continue;
       const sessionId = m[1];
@@ -55,7 +61,7 @@ function listSessions({ recordingsDir, recorder, whisper }) {
           partCount: 0,
           transcribedCount: 0,
           isActive: false,
-          hasTimingLog: fs.existsSync(path.join(recordingsDir, `rec_${sessionId}_timing_log.json`)),
+          hasTimingLog: Boolean(resolveRecordingPath(recordingsDir, `rec_${sessionId}_timing_log.json`)),
           parts: [],
         });
       }
@@ -121,11 +127,11 @@ function buildRunningTranscript({ sessionId, recordingsDir, recorder, whisper, s
     isActiveSession && recorder.currentWriter ? recorder.currentWriter.filename : null;
 
   // 1) Load persisted timing log if present, plus live events if active
-  const timingLogPath = path.join(recordingsDir, `rec_${safeSessionId}_timing_log.json`);
+  const resolvedTimingLog = resolveRecordingPath(recordingsDir, `rec_${safeSessionId}_timing_log.json`);
   let timingLog = null;
-  if (fs.existsSync(timingLogPath)) {
+  if (resolvedTimingLog && fs.existsSync(resolvedTimingLog.fullPath)) {
     try {
-      timingLog = JSON.parse(fs.readFileSync(timingLogPath, 'utf8'));
+      timingLog = JSON.parse(fs.readFileSync(resolvedTimingLog.fullPath, 'utf8'));
     } catch (_err) {
       timingLog = null;
     }
@@ -162,13 +168,20 @@ function buildRunningTranscript({ sessionId, recordingsDir, recorder, whisper, s
   }
 
   const parts = [];
-  if (fs.existsSync(recordingsDir)) {
-    const files = fs.readdirSync(recordingsDir);
-    for (const filename of files) {
+  const seenParts = new Set();
+  const dirsToScan = [getSessionDir(recordingsDir, safeSessionId), recordingsDir];
+  for (const scanDir of dirsToScan) {
+    if (!fs.existsSync(scanDir)) continue;
+    for (const entry of fs.readdirSync(scanDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const filename = entry.name;
+      if (seenParts.has(filename)) continue;
       const m = PART_REGEX.exec(filename);
       if (!m || m[1] !== safeSessionId) continue;
+      seenParts.add(filename);
+
       const partNumber = Number(m[2]);
-      const fullPath = path.join(recordingsDir, filename);
+      const fullPath = path.join(scanDir, filename);
       const stat = fs.statSync(fullPath);
       const isPartActive = filename === activeFilename;
       const meta = partMetaByFilename.get(filename);

@@ -22,6 +22,7 @@
     maxFileSizeMb: 20,
     quietThresholdDb: -40,
     quietDurationMs: 400,
+    autoStopSeconds: 0,
     sampleRate: 44100,
     channels: 2,
     splitsOnlyFilter: false,
@@ -43,6 +44,7 @@
   const quietThresholdInput = document.getElementById('quietThresholdDb');
   const quietThresholdVal = document.getElementById('quietThresholdVal');
   const quietDurationInput = document.getElementById('quietDurationMs');
+  const autoStopSecondsInput = document.getElementById('autoStopSeconds');
   const sampleRateSelect = document.getElementById('sampleRate');
   const channelsSelect = document.getElementById('channels');
 
@@ -51,6 +53,7 @@
   const markerBtn = document.getElementById('markerBtn');
   const splitBtn = document.getElementById('splitBtn');
 
+  const autoStopCountdownEl = document.getElementById('autoStopCountdown');
   const currentFilenameEl = document.getElementById('currentFilename');
   const sessionElapsedEl = document.getElementById('sessionElapsed');
   const partDisplayEl = document.getElementById('partDisplay');
@@ -282,6 +285,7 @@
       maxFileSizeMb: Number(maxFileSizeMbInput.value) || DEFAULT_RECORDER_SETTINGS.maxFileSizeMb,
       quietThresholdDb: Number(quietThresholdInput.value),
       quietDurationMs: Number(quietDurationInput.value) || DEFAULT_RECORDER_SETTINGS.quietDurationMs,
+      autoStopSeconds: Math.max(0, Math.round(Number(autoStopSecondsInput.value) || 0)),
       sampleRate: Number(sampleRateSelect.value) || DEFAULT_RECORDER_SETTINGS.sampleRate,
       channels: Number(channelsSelect.value) === 1 ? 1 : 2,
       splitsOnlyFilter: Boolean(splitsOnlyFilter.checked),
@@ -306,6 +310,9 @@
     if (Number.isFinite(Number(saved.quietDurationMs)) && Number(saved.quietDurationMs) >= 50) {
       quietDurationInput.value = String(saved.quietDurationMs);
     }
+    if (Number.isFinite(Number(saved.autoStopSeconds)) && Number(saved.autoStopSeconds) >= 0) {
+      autoStopSecondsInput.value = String(Math.round(Number(saved.autoStopSeconds)));
+    }
     if ([16000, 22050, 44100, 48000].includes(Number(saved.sampleRate))) {
       sampleRateSelect.value = String(saved.sampleRate);
     }
@@ -321,6 +328,7 @@
     maxFileSizeMbInput.value = String(DEFAULT_RECORDER_SETTINGS.maxFileSizeMb);
     quietThresholdInput.value = String(DEFAULT_RECORDER_SETTINGS.quietThresholdDb);
     quietDurationInput.value = String(DEFAULT_RECORDER_SETTINGS.quietDurationMs);
+    autoStopSecondsInput.value = String(DEFAULT_RECORDER_SETTINGS.autoStopSeconds);
     sampleRateSelect.value = String(DEFAULT_RECORDER_SETTINGS.sampleRate);
     channelsSelect.value = String(DEFAULT_RECORDER_SETTINGS.channels);
     splitsOnlyFilter.checked = DEFAULT_RECORDER_SETTINGS.splitsOnlyFilter;
@@ -570,6 +578,16 @@
 
     // Metrics
     currentFilenameEl.textContent = status.currentFilename || '—';
+    if (!isIdle && status.autoStopSeconds > 0 && status.autoStopRemainingMs !== null) {
+      const remSec = Math.ceil(status.autoStopRemainingMs / 1000);
+      const hrs = String(Math.floor(remSec / 3600)).padStart(2, '0');
+      const mins = String(Math.floor((remSec % 3600) / 60)).padStart(2, '0');
+      const secs = String(remSec % 60).padStart(2, '0');
+      autoStopCountdownEl.textContent = `⏱ Auto-stop ${hrs}:${mins}:${secs}`;
+      autoStopCountdownEl.classList.remove('hidden');
+    } else {
+      autoStopCountdownEl.classList.add('hidden');
+    }
     sessionElapsedEl.textContent = status.sessionElapsedFormatted || '00:00:00.000';
     partDisplayEl.textContent =
       status.partNumber > 0
@@ -716,6 +734,7 @@
       MANUAL_SPLIT: 'MANUAL SPLIT',
       MARKER: 'MARKER',
       SETTINGS_UPDATED: 'SETTINGS',
+      AUTO_STOP: 'AUTO STOP',
       WHISPER_QUEUED: 'WHISPER QUEUE',
       WHISPER_TRANSCRIBED: 'TRANSCRIBED',
       SESSION_STOP: 'STOP',
@@ -971,6 +990,7 @@
           maxFileSizeMb: Number(maxFileSizeMbInput.value),
           quietThresholdDb: Number(quietThresholdInput.value),
           quietDurationMs: Number(quietDurationInput.value),
+          autoStopSeconds: Math.max(0, Math.round(Number(autoStopSecondsInput.value) || 0)),
           sampleRate: Number(sampleRateSelect.value),
           channels: Number(channelsSelect.value),
         }),
@@ -1031,6 +1051,7 @@
           body: JSON.stringify({
             quietThresholdDb: Number(quietThresholdInput.value),
             quietDurationMs: Number(quietDurationInput.value),
+            autoStopSeconds: Math.max(0, Math.round(Number(autoStopSecondsInput.value) || 0)),
           }),
         });
       } catch (_err) {
@@ -1428,9 +1449,11 @@
       transcriptModalTitle.textContent = `Transcript — ${filename}`;
       transcriptModalMeta.textContent =
         `Model: ${t.modelId} (${t.dtype}, ${t.device}) · Audio: ${formatDurationMs(t.audioDurationMs)} · Processed in ${(t.processingMs / 1000).toFixed(1)}s`;
-      downloadTranscriptTxt.href = `/recordings/${encodeURIComponent(`${base}.transcript.txt`)}`;
+      downloadTranscriptTxt.href =
+        data.transcriptTxtUrl || `/recordings/${encodeURIComponent(`${base}.transcript.txt`)}`;
       downloadTranscriptTxt.download = `${base}.transcript.txt`;
-      downloadTranscriptJson.href = `/recordings/${encodeURIComponent(`${base}.transcript.json`)}`;
+      downloadTranscriptJson.href =
+        data.transcriptJsonUrl || `/recordings/${encodeURIComponent(`${base}.transcript.json`)}`;
       downloadTranscriptJson.download = `${base}.transcript.json`;
 
       transcriptFullText.textContent = t.text || '(No speech detected in this segment.)';
@@ -1490,6 +1513,13 @@
   quietDurationInput.addEventListener('change', () => {
     saveRecorderSettings();
     scheduleLiveQuietUpdate();
+  });
+  autoStopSecondsInput.addEventListener('change', () => {
+    saveRecorderSettings();
+    scheduleLiveQuietUpdate();
+  });
+  autoStopSecondsInput.addEventListener('input', () => {
+    saveRecorderSettings();
   });
   splitsOnlyFilter.addEventListener('change', () => {
     saveRecorderSettings();

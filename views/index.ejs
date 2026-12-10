@@ -123,6 +123,12 @@
             </div>
             <span class="hint">16-bit PCM WAV</span>
           </div>
+
+          <div class="field field-full">
+            <label for="autoStopSeconds">Auto-Stop Recording After (seconds)</label>
+            <input type="number" id="autoStopSeconds" class="input" value="<%= status.config.autoStopSeconds || 0 %>" min="0" max="86400" step="1" />
+            <span class="hint">0 = off (manual stop) · stops automatically after X seconds · adjustable live while recording</span>
+          </div>
         </div>
 
         <div class="action-bar">
@@ -145,7 +151,10 @@
       <section class="card monitor-card">
         <div class="card-header">
           <h2>2. Live Capture &amp; 20 MB Split Monitor</h2>
-          <span class="mono-tag" id="currentFilename">—</span>
+          <div class="header-actions">
+            <span class="autostop-pill hidden mono" id="autoStopCountdown"></span>
+            <span class="mono-tag" id="currentFilename">—</span>
+          </div>
         </div>
 
         <div class="metrics-row">

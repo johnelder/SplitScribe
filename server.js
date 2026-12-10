@@ -18,11 +18,23 @@ const {
   formatRunningTranscriptText,
   formatRunningTranscriptDocumentText,
 } = require('./src/runningTranscript');
+const {
+  resolveRecordingPath,
+  buildRecordingUrl,
+  listAllRecordingFiles,
+  migrateLegacyFlatRecordings,
+} = require('./src/recordingPaths');
 
 const PORT = Number(process.env.PORT) || 3000;
 const RECORDINGS_DIR = path.join(__dirname, 'recordings');
 
 fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
+const migrationResult = migrateLegacyFlatRecordings(RECORDINGS_DIR);
+if (migrationResult.moved > 0) {
+  console.log(
+    `Organized ${migrationResult.moved} legacy recording file(s) into session folder(s): ${migrationResult.sessions.join(', ')}`
+  );
+}
 
 const app = express();
 const recorder = new AudioRecorder({ recordingsDir: RECORDINGS_DIR });
@@ -31,11 +43,6 @@ const sessionStore = new SessionStore({ recordingsDir: RECORDINGS_DIR });
 
 function getAllSessions() {
   return sessionStore.listAllSessions({ recorder, whisper });
-}
-
-function extractSessionIdFromFilename(filename) {
-  const m = /^rec_(\d{8}_\d{6}(?:_\d+)?)_/i.exec(filename || '');
-  return m ? m[1] : null;
 }
 
 app.set('view engine', 'ejs');
@@ -77,11 +84,10 @@ function listRecordings() {
   if (!fs.existsSync(RECORDINGS_DIR)) return [];
   const activeFilename = recorder.currentWriter ? recorder.currentWriter.filename : null;
 
-  return fs
-    .readdirSync(RECORDINGS_DIR)
-    .filter((name) => name.endsWith('.wav') || name.endsWith('_timing_log.json'))
-    .map((filename) => {
-      const fullPath = path.join(RECORDINGS_DIR, filename);
+  return listAllRecordingFiles(RECORDINGS_DIR)
+    .filter((f) => f.filename.endsWith('.wav') || f.filename.endsWith('_timing_log.json'))
+    .map((fileInfo) => {
+      const { filename, sessionId, fullPath, url } = fileInfo;
       const stat = fs.statSync(fullPath);
       const isWav = filename.endsWith('.wav');
       const isActive = filename === activeFilename;
@@ -91,7 +97,7 @@ function listRecordings() {
 
       return {
         filename,
-        sessionId: extractSessionIdFromFilename(filename),
+        sessionId,
         type: isWav ? 'audio' : 'log',
         sizeBytes: stat.size,
         sizeFormatted: formatBytes(stat.size),
@@ -103,9 +109,13 @@ function listRecordings() {
         sampleRate: wavInfo ? wavInfo.sampleRate : null,
         channels: wavInfo ? wavInfo.channels : null,
         hasTranscript,
-        transcriptTxtUrl: hasTranscript ? `/recordings/${encodeURIComponent(`${baseName}.transcript.txt`)}` : null,
-        transcriptJsonUrl: hasTranscript ? `/recordings/${encodeURIComponent(`${baseName}.transcript.json`)}` : null,
-        url: `/recordings/${encodeURIComponent(filename)}`,
+        transcriptTxtUrl: hasTranscript
+          ? buildRecordingUrl(RECORDINGS_DIR, `${baseName}.transcript.txt`)
+          : null,
+        transcriptJsonUrl: hasTranscript
+          ? buildRecordingUrl(RECORDINGS_DIR, `${baseName}.transcript.json`)
+          : null,
+        url,
       };
     })
     .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
@@ -275,6 +285,7 @@ app.post('/api/record/start', (req, res) => {
       maxFileSizeMb,
       quietThresholdDb,
       quietDurationMs,
+      autoStopSeconds,
       sampleRate,
       channels,
     } = req.body || {};
@@ -308,6 +319,7 @@ app.post('/api/record/start', (req, res) => {
       maxFileSizeMb,
       quietThresholdDb,
       quietDurationMs,
+      autoStopSeconds,
       sampleRate,
       channels,
     });
@@ -491,7 +503,13 @@ app.get('/api/whisper/transcript/:filename', (req, res) => {
   if (!transcript) {
     return res.status(404).json({ ok: false, error: 'Transcript not found for this recording.' });
   }
-  res.json({ ok: true, transcript });
+  const baseName = safeName.replace(/\.wav$/i, '');
+  res.json({
+    ok: true,
+    transcript,
+    transcriptTxtUrl: buildRecordingUrl(RECORDINGS_DIR, `${baseName}.transcript.txt`),
+    transcriptJsonUrl: buildRecordingUrl(RECORDINGS_DIR, `${baseName}.transcript.json`),
+  });
 });
 
 // --- Session Management & Running Transcript Routes ---
@@ -662,23 +680,24 @@ app.delete('/api/recordings/:filename', (req, res) => {
     return res.status(409).json({ ok: false, error: 'Cannot delete file currently being recorded.' });
   }
 
-  const fullPath = path.join(RECORDINGS_DIR, safeName);
-  if (!fs.existsSync(fullPath)) {
+  const resolved = resolveRecordingPath(RECORDINGS_DIR, safeName);
+  if (!resolved) {
     return res.status(404).json({ ok: false, error: 'File not found.' });
   }
 
   try {
-    fs.unlinkSync(fullPath);
+    fs.unlinkSync(resolved.fullPath);
     if (safeName.toLowerCase().endsWith('.wav')) {
       const base = safeName.replace(/\.wav$/i, '');
       for (const suffix of ['.transcript.json', '.transcript.txt']) {
-        const paired = path.join(RECORDINGS_DIR, `${base}${suffix}`);
+        const paired = path.join(resolved.dir, `${base}${suffix}`);
         if (fs.existsSync(paired)) {
           fs.unlinkSync(paired);
         }
       }
     }
     broadcast('recordingsChanged', listRecordings());
+    broadcast('sessionsChanged', getAllSessions());
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });

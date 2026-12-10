@@ -5,6 +5,7 @@ const path = require('path');
 const ffmpegPath = require('ffmpeg-static');
 const { buildFfmpegInputArgs } = require('./devices');
 const { WavFileWriter } = require('./wavWriter');
+const { ensureSessionDir } = require('./recordingPaths');
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -77,6 +78,7 @@ class AudioRecorder extends EventEmitter {
     fs.mkdirSync(this.recordingsDir, { recursive: true });
 
     this.state = 'idle'; // 'idle' | 'recording' | 'waiting_for_quiet'
+    this._clearAutoStopTimer();
     this.ffmpegProcess = null;
     this.stopping = false;
 
@@ -92,10 +94,13 @@ class AudioRecorder extends EventEmitter {
       maxFileSizeBytes: 20 * 1024 * 1024,
       quietThresholdDb: -40,
       quietDurationMs: 400,
+      autoStopSeconds: 0, // 0 = disabled (manual stop)
       sampleRate: 44100,
       channels: 2,
       analysisWindowMs: 50,
     };
+
+    this.autoStopTimer = null;
 
     this.partNumber = 0;
     this.splitCount = 0;
@@ -118,6 +123,10 @@ class AudioRecorder extends EventEmitter {
     const sessionElapsedMs = this.sessionStartTime
       ? this.sessionElapsedOffsetMs + (now - this.sessionStartTime)
       : 0;
+    const runElapsedMs = this.sessionStartTime ? now - this.sessionStartTime : 0;
+    const autoStopMs = this.config.autoStopSeconds > 0 ? this.config.autoStopSeconds * 1000 : 0;
+    const autoStopRemainingMs =
+      this.state !== 'idle' && autoStopMs > 0 ? Math.max(0, autoStopMs - runElapsedMs) : null;
     const currentFileBytes = this.currentWriter ? this.currentWriter.bytesWritten : 0;
     const currentFileDurationMs = this.currentWriter ? this.currentWriter.durationMs : 0;
     const waitAfterLimitMs =
@@ -143,6 +152,10 @@ class AudioRecorder extends EventEmitter {
       currentFileDurationMs,
       sessionElapsedMs,
       sessionElapsedFormatted: formatDurationMs(sessionElapsedMs),
+      autoStopSeconds: this.config.autoStopSeconds,
+      autoStopRemainingMs,
+      autoStopRemainingFormatted:
+        autoStopRemainingMs !== null ? formatDurationMs(autoStopRemainingMs) : null,
       waitAfterLimitMs,
       quietAccumulatedMs: this.quietAccumulatedMs,
       quietDurationMs: this.config.quietDurationMs,
@@ -198,7 +211,8 @@ class AudioRecorder extends EventEmitter {
     this.partNumber += 1;
     const partSuffix = String(this.partNumber).padStart(3, '0');
     const filename = `rec_${this.sessionId}_part${partSuffix}.wav`;
-    const filePath = path.join(this.recordingsDir, filename);
+    const sessionDir = ensureSessionDir(this.recordingsDir, this.sessionId);
+    const filePath = path.join(sessionDir, filename);
 
     this.currentWriter = new WavFileWriter(filePath, {
       sampleRate: this.config.sampleRate,
@@ -221,6 +235,7 @@ class AudioRecorder extends EventEmitter {
     maxFileSizeMb = 20,
     quietThresholdDb = -40,
     quietDurationMs = 400,
+    autoStopSeconds = 0,
     sampleRate = 44100,
     channels = 2,
   }) {
@@ -250,12 +265,18 @@ class AudioRecorder extends EventEmitter {
       ? Number(sampleRate)
       : 44100;
     const parsedChannels = Number(channels) === 1 ? 1 : 2;
+    const parsedAutoStop = Number(autoStopSeconds);
+    const clampedAutoStop =
+      Number.isFinite(parsedAutoStop) && parsedAutoStop > 0
+        ? Math.min(86400, Math.round(parsedAutoStop))
+        : 0;
 
     this.config = {
       maxFileSizeMb: clampedMaxMb,
       maxFileSizeBytes: Math.round(clampedMaxMb * 1024 * 1024),
       quietThresholdDb: clampedQuietDb,
       quietDurationMs: clampedQuietMs,
+      autoStopSeconds: clampedAutoStop,
       sampleRate: parsedRate,
       channels: parsedChannels,
       analysisWindowMs: 50,
@@ -301,10 +322,13 @@ class AudioRecorder extends EventEmitter {
         maxFileSizeMb: this.config.maxFileSizeMb,
         quietThresholdDb: this.config.quietThresholdDb,
         quietDurationMs: this.config.quietDurationMs,
+        autoStopSeconds: this.config.autoStopSeconds,
         sampleRate: this.config.sampleRate,
         channels: this.config.channels,
       }
     );
+
+    this._armAutoStopTimer();
 
     const ffmpegArgs = [
       '-hide_banner',
@@ -352,34 +376,94 @@ class AudioRecorder extends EventEmitter {
     return this.getStatus();
   }
 
+  _clearAutoStopTimer() {
+    if (this.autoStopTimer) {
+      clearTimeout(this.autoStopTimer);
+      this.autoStopTimer = null;
+    }
+  }
+
+  _armAutoStopTimer() {
+    this._clearAutoStopTimer();
+    if (
+      this.state === 'idle' ||
+      this.stopping ||
+      !this.sessionStartTime ||
+      !this.config.autoStopSeconds ||
+      this.config.autoStopSeconds <= 0
+    ) {
+      return;
+    }
+
+    const elapsedRunMs = Date.now() - this.sessionStartTime;
+    const remainingMs = Math.max(0, this.config.autoStopSeconds * 1000 - elapsedRunMs);
+
+    this.autoStopTimer = setTimeout(() => {
+      this.autoStopTimer = null;
+      if (this.state === 'idle' || this.stopping) return;
+      this._addLog(
+        'AUTO_STOP',
+        `Auto-stop limit reached (${this.config.autoStopSeconds}s) — stopping recording automatically`,
+        {
+          autoStopSeconds: this.config.autoStopSeconds,
+          filename: this.currentWriter ? this.currentWriter.filename : null,
+          partNumber: this.partNumber,
+        }
+      );
+      this.stop();
+    }, remainingMs);
+  }
+
   /**
-   * Live-update quiet detection settings while recording.
+   * Live-update quiet detection and auto-stop settings while recording.
    */
-  updateQuietSettings({ quietThresholdDb, quietDurationMs }) {
-    let changed = false;
+  updateQuietSettings({ quietThresholdDb, quietDurationMs, autoStopSeconds }) {
+    let quietChanged = false;
+    let autoStopChanged = false;
+
     if (quietThresholdDb !== undefined) {
       const val = Number(quietThresholdDb);
-      if (Number.isFinite(val) && val >= -90 && val <= -5) {
+      if (Number.isFinite(val) && val >= -90 && val <= -5 && val !== this.config.quietThresholdDb) {
         this.config.quietThresholdDb = val;
-        changed = true;
+        quietChanged = true;
       }
     }
     if (quietDurationMs !== undefined) {
       const val = Number(quietDurationMs);
-      if (Number.isFinite(val) && val >= 50 && val <= 10000) {
+      if (Number.isFinite(val) && val >= 50 && val <= 10000 && Math.round(val) !== this.config.quietDurationMs) {
         this.config.quietDurationMs = Math.round(val);
-        changed = true;
+        quietChanged = true;
       }
     }
-    if (changed && this.state !== 'idle') {
-      this._addLog(
-        'SETTINGS_UPDATED',
-        `Updated quiet detection: threshold ${this.config.quietThresholdDb} dBFS, hold ${this.config.quietDurationMs} ms`,
-        {
-          quietThresholdDb: this.config.quietThresholdDb,
-          quietDurationMs: this.config.quietDurationMs,
-        }
-      );
+    if (autoStopSeconds !== undefined) {
+      const val = Number(autoStopSeconds);
+      const nextVal = Number.isFinite(val) && val > 0 ? Math.min(86400, Math.round(val)) : 0;
+      if (nextVal !== this.config.autoStopSeconds) {
+        this.config.autoStopSeconds = nextVal;
+        autoStopChanged = true;
+      }
+    }
+
+    if ((quietChanged || autoStopChanged) && this.state !== 'idle') {
+      if (autoStopChanged) {
+        this._armAutoStopTimer();
+      }
+      const notes = [];
+      if (quietChanged) {
+        notes.push(`quiet <= ${this.config.quietThresholdDb} dBFS (${this.config.quietDurationMs} ms)`);
+      }
+      if (autoStopChanged) {
+        notes.push(
+          this.config.autoStopSeconds > 0
+            ? `auto-stop after ${this.config.autoStopSeconds}s`
+            : 'auto-stop disabled'
+        );
+      }
+      this._addLog('SETTINGS_UPDATED', `Updated live settings: ${notes.join(', ')}`, {
+        quietThresholdDb: this.config.quietThresholdDb,
+        quietDurationMs: this.config.quietDurationMs,
+        autoStopSeconds: this.config.autoStopSeconds,
+      });
       this.emit('status', this.getStatus());
     }
     return this.config;
@@ -660,7 +744,8 @@ class AudioRecorder extends EventEmitter {
         this.priorEvents.length > 0
           ? [...this.priorEvents, ...newSessionLogs]
           : newSessionLogs;
-      const logFilePath = path.join(this.recordingsDir, `rec_${endedSessionId}_timing_log.json`);
+      const sessionDir = ensureSessionDir(this.recordingsDir, endedSessionId);
+      const logFilePath = path.join(sessionDir, `rec_${endedSessionId}_timing_log.json`);
       try {
         fs.writeFileSync(
           logFilePath,
@@ -689,6 +774,7 @@ class AudioRecorder extends EventEmitter {
       }
     }
 
+    this._clearAutoStopTimer();
     this.ffmpegProcess = null;
     this.stopping = false;
     this.state = 'idle';

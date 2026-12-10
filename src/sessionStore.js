@@ -1,6 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 const { makeSessionId, formatDurationMs } = require('./recorder');
+const {
+  SESSION_DIR_NAME_REGEX,
+  getSessionDir,
+  ensureSessionDir,
+  resolveRecordingPath,
+} = require('./recordingPaths');
 
 const PART_REGEX = /^rec_(\d{8}_\d{6}(?:_\d+)?)_part(\d+)\.wav$/i;
 const LOG_REGEX = /^rec_(\d{8}_\d{6}(?:_\d+)?)_timing_log\.json$/i;
@@ -50,6 +56,16 @@ class SessionStore {
     fs.writeFileSync(this.metaFile, JSON.stringify(this.sessions, null, 2), 'utf8');
   }
 
+  _writeSessionFolderMeta(sessionMeta) {
+    if (!sessionMeta || !sessionMeta.sessionId) return;
+    try {
+      const dir = ensureSessionDir(this.recordingsDir, sessionMeta.sessionId);
+      fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify(sessionMeta, null, 2), 'utf8');
+    } catch (_err) {
+      // non-fatal
+    }
+  }
+
   /**
    * Ensure a session entry exists in sessions.json (used when discovering legacy sessions or starting recording).
    */
@@ -68,6 +84,7 @@ class SessionStore {
         updatedAt: now,
       };
       this._saveMeta();
+      this._writeSessionFolderMeta(this.sessions[safeId]);
     } else if (name !== undefined || notes !== undefined) {
       if (typeof name === 'string' && name.trim()) {
         this.sessions[safeId].name = name.trim().slice(0, 120);
@@ -77,6 +94,7 @@ class SessionStore {
       }
       this.sessions[safeId].updatedAt = now;
       this._saveMeta();
+      this._writeSessionFolderMeta(this.sessions[safeId]);
     }
 
     return { ...this.sessions[safeId] };
@@ -110,6 +128,7 @@ class SessionStore {
       updatedAt: now,
     };
     this._saveMeta();
+    this._writeSessionFolderMeta(this.sessions[sessionId]);
     return { ...this.sessions[sessionId] };
   }
 
@@ -142,6 +161,7 @@ class SessionStore {
     }
     this.sessions[safeId].updatedAt = new Date().toISOString();
     this._saveMeta();
+    this._writeSessionFolderMeta(this.sessions[safeId]);
     return { ...this.sessions[safeId] };
   }
 
@@ -180,9 +200,11 @@ class SessionStore {
     const isActive = Boolean(recorder && recorder.state !== 'idle' && recorder.sessionId === safeId);
     const activeFilename = isActive && recorder.currentWriter ? recorder.currentWriter.filename : null;
 
-    const timingLogPath = path.join(this.recordingsDir, `rec_${safeId}_timing_log.json`);
+    const timingLogFilename = `rec_${safeId}_timing_log.json`;
+    const resolvedTimingLog = resolveRecordingPath(this.recordingsDir, timingLogFilename);
+    const timingLogPath = resolvedTimingLog ? resolvedTimingLog.fullPath : null;
     let timingLog = null;
-    if (fs.existsSync(timingLogPath)) {
+    if (timingLogPath && fs.existsSync(timingLogPath)) {
       try {
         timingLog = JSON.parse(fs.readFileSync(timingLogPath, 'utf8'));
       } catch (_err) {
@@ -198,18 +220,26 @@ class SessionStore {
     }
 
     const parts = [];
+    const seenParts = new Set();
     let maxPartNumber = 0;
     let totalBytes = 0;
     let totalDurationMs = 0;
 
-    if (fs.existsSync(this.recordingsDir)) {
-      const files = fs.readdirSync(this.recordingsDir);
-      for (const filename of files) {
+    // Scan per-session folder first, then root folder for backwards compatibility
+    const dirsToScan = [getSessionDir(this.recordingsDir, safeId), this.recordingsDir];
+    for (const scanDir of dirsToScan) {
+      if (!fs.existsSync(scanDir)) continue;
+      for (const entry of fs.readdirSync(scanDir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const filename = entry.name;
+        if (seenParts.has(filename)) continue;
         const m = PART_REGEX.exec(filename);
         if (!m || m[1] !== safeId) continue;
+        seenParts.add(filename);
+
         const partNumber = Number(m[2]);
         if (partNumber > maxPartNumber) maxPartNumber = partNumber;
-        const fullPath = path.join(this.recordingsDir, filename);
+        const fullPath = path.join(scanDir, filename);
         const stat = fs.statSync(fullPath);
         const isPartActive = filename === activeFilename;
         const durationMs = isPartActive
@@ -264,11 +294,15 @@ class SessionStore {
     const ids = new Set(Object.keys(this.sessions));
 
     if (fs.existsSync(this.recordingsDir)) {
-      for (const filename of fs.readdirSync(this.recordingsDir)) {
-        const pm = PART_REGEX.exec(filename);
-        if (pm) ids.add(pm[1]);
-        const lm = LOG_REGEX.exec(filename);
-        if (lm) ids.add(lm[1]);
+      for (const entry of fs.readdirSync(this.recordingsDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && SESSION_DIR_NAME_REGEX.test(entry.name)) {
+          ids.add(entry.name);
+        } else if (entry.isFile()) {
+          const pm = PART_REGEX.exec(entry.name);
+          if (pm) ids.add(pm[1]);
+          const lm = LOG_REGEX.exec(entry.name);
+          if (lm) ids.add(lm[1]);
+        }
       }
     }
 
@@ -333,10 +367,20 @@ class SessionStore {
     const prefix = `rec_${safeId}_`;
     let deletedFiles = 0;
 
+    // 1) Remove the dedicated per-session folder recordings/<sessionId>/
+    const sessionDir = getSessionDir(this.recordingsDir, safeId);
+    if (sessionDir !== this.recordingsDir && fs.existsSync(sessionDir)) {
+      for (const entry of fs.readdirSync(sessionDir, { withFileTypes: true })) {
+        if (entry.isFile()) deletedFiles += 1;
+      }
+      fs.rmSync(sessionDir, { recursive: true, force: true });
+    }
+
+    // 2) Also remove any legacy flat files matching rec_<sessionId>_* in root recordings/
     if (fs.existsSync(this.recordingsDir)) {
-      for (const filename of fs.readdirSync(this.recordingsDir)) {
-        if (filename.startsWith(prefix)) {
-          fs.unlinkSync(path.join(this.recordingsDir, filename));
+      for (const entry of fs.readdirSync(this.recordingsDir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.startsWith(prefix)) {
+          fs.unlinkSync(path.join(this.recordingsDir, entry.name));
           deletedFiles += 1;
         }
       }
