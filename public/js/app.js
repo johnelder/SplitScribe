@@ -1272,7 +1272,10 @@
       whisperDownloadTitle.textContent = `Model ready: ${dl.modelId}`;
       whisperDownloadPct.textContent = '100%';
       whisperDownloadBar.style.width = '100%';
-      whisperDownloadFile.textContent = 'Cached locally in models/whisper/';
+      whisperDownloadFile.textContent =
+        dl.backend === 'cuda'
+          ? 'Cached locally in models/faster-whisper/'
+          : 'Cached locally in models/whisper/';
     } else {
       whisperDownloadBox.classList.add('hidden');
     }
@@ -1280,13 +1283,23 @@
 
   function renderWhisperQueueBanner() {
     const q = whisperState.queue || {};
+    const dl = whisperState.download || {};
     const pendingCount = Array.isArray(q.pending) ? q.pending.length : 0;
-    if (!q.activeJob && pendingCount === 0) {
+    if (!q.activeJob && pendingCount === 0 && !dl.active) {
       whisperQueueBanner.classList.add('hidden');
       whisperQueueBanner.innerHTML = '';
       return;
     }
     whisperQueueBanner.classList.remove('hidden');
+    if (dl.active) {
+      const backendTag = dl.backend === 'cuda' ? 'CUDA' : 'ONNX';
+      const filePart = dl.file ? ` · ${escapeHtml(dl.file)}` : '';
+      const jobPart = q.activeJob
+        ? ` (queued: <span class="mono">${escapeHtml(q.activeJob.filename)}</span>)`
+        : '';
+      whisperQueueBanner.innerHTML = `<span class="pulse-dot"></span> <strong>Downloading ${backendTag} model:</strong> <span class="mono">${escapeHtml(dl.modelId || '')}</span> — <strong>${dl.overallPct || 0}%</strong>${filePart}${jobPart}`;
+      return;
+    }
     const activeText = q.activeJob
       ? `<strong>Transcribing:</strong> <span class="mono">${escapeHtml(q.activeJob.filename)}</span> (${escapeHtml(q.activeJob.modelId)})`
       : 'Preparing next Whisper job…';
@@ -1371,15 +1384,19 @@
       .join('');
   }
 
-  function renderWhisperUI() {
+  function renderWhisperUI({ rebuildRecordings = false, rebuildModels = true } = {}) {
     updateWhisperNavUI();
     updateWhisperLanguageLock();
     renderHardwareInfo();
     renderWhisperDownloadBox();
-    renderWhisperModels();
+    if (rebuildModels) {
+      renderWhisperModels();
+    }
     renderDiarizationUI();
     renderWhisperQueueBanner();
-    renderRecordings(recordings);
+    if (rebuildRecordings) {
+      renderRecordings(recordings);
+    }
   }
 
   let whisperSyncTimer = null;
@@ -2733,8 +2750,25 @@
     });
 
     es.addEventListener('whisperDownload', (ev) => {
-      whisperState.download = JSON.parse(ev.data);
-      renderWhisperUI();
+      const prevActive = Boolean(whisperState.download?.active);
+      const nextDl = JSON.parse(ev.data);
+      whisperState.download = nextDl;
+
+      // Update progress bars/nav in-place without destroying model cards or <audio> elements
+      updateWhisperNavUI();
+      renderWhisperDownloadBox();
+      renderWhisperQueueBanner();
+
+      if (prevActive !== Boolean(nextDl.active)) {
+        renderWhisperModels();
+      } else if (nextDl.active && nextDl.modelId) {
+        const activeBtn = whisperModelsListEl.querySelector(
+          `[data-download-model="${CSS.escape(nextDl.modelId)}"]`
+        );
+        if (activeBtn) {
+          activeBtn.textContent = `Downloading ${nextDl.overallPct || 0}%`;
+        }
+      }
     });
 
     es.addEventListener('whisperDiarization', (ev) => {
@@ -2749,12 +2783,12 @@
 
     es.addEventListener('whisperQueue', (ev) => {
       whisperState.queue = JSON.parse(ev.data);
-      renderWhisperUI();
+      renderWhisperUI({ rebuildRecordings: true, rebuildModels: false });
       renderRunningTranscript();
     });
 
     es.addEventListener('whisperTranscript', () => {
-      renderWhisperUI();
+      renderWhisperUI({ rebuildRecordings: true, rebuildModels: false });
       refreshSessionsAndTranscript();
     });
   }

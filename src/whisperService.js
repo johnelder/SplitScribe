@@ -350,10 +350,10 @@ class WhisperService extends EventEmitter {
     this.cudaStderrTail = [];
     this.cudaStdoutBuf = '';
 
-    const child = spawn(pyPath, ['-u', path.join(__dirname, 'fasterWhisperWorker.py')], {
+    const child = spawn(pyPath, ['-B', '-u', path.join(__dirname, 'fasterWhisperWorker.py')], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' },
     });
 
     child.stdout.on('data', (chunk) => {
@@ -575,7 +575,7 @@ class WhisperService extends EventEmitter {
 
         const emitProgress = (loaded, total, force) => {
           const now = Date.now();
-          if (!force && now - lastEmitAt < 150) return;
+          if (!force && now - lastEmitAt < 400) return;
           lastEmitAt = now;
 
           const filePct = total > 0 ? Math.min(100, Number(((loaded / total) * 100).toFixed(1))) : 0;

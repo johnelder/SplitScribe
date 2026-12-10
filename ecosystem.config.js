@@ -7,7 +7,7 @@ module.exports = {
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
-      watch: true,
+      watch: ['server.js', 'src', 'views'],
       watch_delay: 1000,
       ignore_watch: [
         'node_modules',
@@ -16,6 +16,9 @@ module.exports = {
         'recordings',
         'models',
         'config',
+        '**/__pycache__',
+        '**/*.pyc',
+        '*.pyc',
         '**/*.css',
         '*.css',
         '.git',
