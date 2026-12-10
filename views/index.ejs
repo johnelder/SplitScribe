@@ -233,11 +233,14 @@
       </section>
     </main>
 
-    <!-- Timing & Split Log Section -->
-    <section class="card log-card">
+    <!-- Timing & Split Log Section (Collapsible) -->
+    <section class="card log-card" id="section3Card">
       <div class="card-header">
-        <div>
-          <h2>3. Split Timing &amp; Event Log</h2>
+        <div class="collapsible-title" data-toggle-section="section3">
+          <div class="collapsible-heading-row">
+            <button type="button" class="collapse-chevron-btn" id="toggleSection3Btn" aria-expanded="true" aria-controls="section3Body" title="Collapse or expand section">▾</button>
+            <h2>3. Split Timing &amp; Event Log</h2>
+          </div>
           <p class="card-sub">Every 20 MB threshold crossing, quiet-moment file close/reopen, and marker is logged with wall-clock and session timing.</p>
         </div>
         <div class="log-controls">
@@ -251,34 +254,39 @@
         </div>
       </div>
 
-      <!-- Quick Split Markers Ribbon -->
-      <div id="splitMarkersRibbon" class="split-ribbon hidden"></div>
+      <div id="section3Body" class="section-collapsible-body">
+        <!-- Quick Split Markers Ribbon -->
+        <div id="splitMarkersRibbon" class="split-ribbon hidden"></div>
 
-      <div class="table-wrap">
-        <table class="log-table">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Event</th>
-              <th>Wall Time</th>
-              <th>Session Time</th>
-              <th>Details &amp; Timing</th>
-            </tr>
-          </thead>
-          <tbody id="logTableBody">
-            <tr class="empty-row" id="logEmptyRow">
-              <td colspan="5">No events logged yet. Select a recording device and click Start Recording.</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="table-wrap">
+          <table class="log-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Event</th>
+                <th>Wall Time</th>
+                <th>Session Time</th>
+                <th>Details &amp; Timing</th>
+              </tr>
+            </thead>
+            <tbody id="logTableBody">
+              <tr class="empty-row" id="logEmptyRow">
+                <td colspan="5">No events logged yet. Select a recording device and click Start Recording.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
-    <!-- Recorded Segments & Running Transcript Section (2 Tabs) -->
-    <section class="card recordings-card">
+    <!-- Recorded Segments & Running Transcript Section (Collapsible, 2 Tabs) -->
+    <section class="card recordings-card" id="section4Card">
       <div class="card-header">
-        <div>
-          <h2>4. Saved Recording Segments &amp; Running Transcript</h2>
+        <div class="collapsible-title" data-toggle-section="section4">
+          <div class="collapsible-heading-row">
+            <button type="button" class="collapse-chevron-btn" id="toggleSection4Btn" aria-expanded="true" aria-controls="section4Body" title="Collapse or expand section">▾</button>
+            <h2>4. Saved Recording Segments &amp; Running Transcript</h2>
+          </div>
           <p class="card-sub">Switch between individual <code>.wav</code> pieces and the continuous session transcript with all split and manual time markers inline.</p>
         </div>
         <div class="header-actions">
@@ -287,7 +295,8 @@
         </div>
       </div>
 
-      <div class="tabs-bar" role="tablist" aria-label="Recordings and Running Transcript">
+      <div id="section4Body" class="section-collapsible-body">
+        <div class="tabs-bar" role="tablist" aria-label="Recordings and Running Transcript">
         <button type="button" class="tab-btn active" id="tabBtnRecordings" role="tab" aria-selected="true" data-tab="recordings">
           Recordings <span class="tab-badge" id="tabCountRecordings"><%= recordings.length %></span>
         </button>
@@ -365,14 +374,15 @@
 
         <div id="rtSummaryStrip" class="rt-summary hidden"></div>
         <div id="rtSpeakersBar" class="rt-speakers-bar hidden"></div>
-        <div id="runningTranscriptBody" class="rt-stream">
-          <div class="empty-state">Select a session to view its running transcript and marked times.</div>
+          <div id="runningTranscriptBody" class="rt-stream">
+            <div class="empty-state">Select a session to view its running transcript and marked times.</div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- LLM API Configuration Section (Local or External) -->
-    <section class="card llm-card">
+    <!-- LLM API Configuration Section (hidden while unused) -->
+    <section class="card llm-card hidden" aria-hidden="true">
       <details id="llmDetails">
         <summary class="llm-summary">
           <div class="llm-summary-left">

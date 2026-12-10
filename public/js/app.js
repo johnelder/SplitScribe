@@ -81,6 +81,13 @@
   const exportJsonBtn = document.getElementById('exportJsonBtn');
   const exportCsvBtn = document.getElementById('exportCsvBtn');
 
+  const section3Card = document.getElementById('section3Card');
+  const section3Body = document.getElementById('section3Body');
+  const toggleSection3Btn = document.getElementById('toggleSection3Btn');
+  const section4Card = document.getElementById('section4Card');
+  const section4Body = document.getElementById('section4Body');
+  const toggleSection4Btn = document.getElementById('toggleSection4Btn');
+
   const recordingsListEl = document.getElementById('recordingsList');
   const refreshRecordingsBtn = document.getElementById('refreshRecordingsBtn');
   const recordingsSessionOnly = document.getElementById('recordingsSessionOnly');
@@ -221,6 +228,8 @@
   let sessionEditTargetId = null;
   let activeSection4Tab = 'recordings';
   let rtViewMode = 'document'; // 'document' | 'timeline'
+  let section3Collapsed = false;
+  let section4Collapsed = false;
   let currentRunningTranscript = null;
   let serverLlmConfig = initial.llmConfig || {};
   const llmPresets = initial.llmPresets || {};
@@ -1654,6 +1663,18 @@
     }
   });
 
+  // Collapsible Section 3 & 4 Listeners
+  document.querySelectorAll('[data-toggle-section]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const key = el.getAttribute('data-toggle-section');
+      if (key === 'section3') {
+        setSectionCollapsed('section3', !section3Collapsed);
+      } else if (key === 'section4') {
+        setSectionCollapsed('section4', !section4Collapsed);
+      }
+    });
+  });
+
   // Section 4 Tab & Running Transcript Listeners
   tabBtnRecordings.addEventListener('click', () => setSection4Tab('recordings'));
   tabBtnTranscript.addEventListener('click', () => setSection4Tab('transcript'));
@@ -1900,11 +1921,13 @@
     }
   });
 
-  // --- Section 4 Tabs, Session Management & Running Transcript ---
+  // --- Section 4 Tabs, Collapsible Sections, Session Management & Running Transcript ---
   function saveUiPrefs() {
     writeStorage(STORAGE_KEYS.ui, {
       activeTab: activeSection4Tab,
       rtViewMode,
+      section3Collapsed,
+      section4Collapsed,
       loadedSessionId,
       recordingsSessionOnly: Boolean(recordingsSessionOnly.checked),
       rtShowMarkers: Boolean(rtShowMarkers.checked),
@@ -1912,6 +1935,22 @@
       rtShowLimits: Boolean(rtShowLimits.checked),
       rtShowGaps: Boolean(rtShowGaps.checked),
     });
+  }
+
+  function setSectionCollapsed(sectionKey, collapsed, { save = true } = {}) {
+    const isCollapsed = Boolean(collapsed);
+    if (sectionKey === 'section3') {
+      section3Collapsed = isCollapsed;
+      section3Card.classList.toggle('collapsed', isCollapsed);
+      section3Body.classList.toggle('hidden', isCollapsed);
+      toggleSection3Btn.setAttribute('aria-expanded', String(!isCollapsed));
+    } else if (sectionKey === 'section4') {
+      section4Collapsed = isCollapsed;
+      section4Card.classList.toggle('collapsed', isCollapsed);
+      section4Body.classList.toggle('hidden', isCollapsed);
+      toggleSection4Btn.setAttribute('aria-expanded', String(!isCollapsed));
+    }
+    if (save) saveUiPrefs();
   }
 
   function setRtViewMode(mode, { save = true } = {}) {
@@ -1955,6 +1994,12 @@
     if (typeof saved.rtShowSplits === 'boolean') rtShowSplits.checked = saved.rtShowSplits;
     if (typeof saved.rtShowLimits === 'boolean') rtShowLimits.checked = saved.rtShowLimits;
     if (typeof saved.rtShowGaps === 'boolean') rtShowGaps.checked = saved.rtShowGaps;
+    if (typeof saved.section3Collapsed === 'boolean') {
+      setSectionCollapsed('section3', saved.section3Collapsed, { save: false });
+    }
+    if (typeof saved.section4Collapsed === 'boolean') {
+      setSectionCollapsed('section4', saved.section4Collapsed, { save: false });
+    }
     if (saved.rtViewMode) setRtViewMode(saved.rtViewMode, { save: false });
     if (saved.activeTab) setSection4Tab(saved.activeTab, { save: false });
   }
