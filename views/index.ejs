@@ -564,22 +564,39 @@
           <h3>2. Transcription Options</h3>
           <div class="whisper-settings-grid">
             <div class="field">
-              <label for="whisperDtype">Quantization / Precision</label>
+              <label for="whisperDevice">Compute Device / Backend</label>
+              <select id="whisperDevice" class="input">
+                <option value="auto" <%= whisperState.config.device === 'auto' ? 'selected' : '' %>>Auto-detect (Recommended — selects Native CUDA on RTX)</option>
+                <option value="cuda" <%= whisperState.config.device === 'cuda' ? 'selected' : '' %>>Native CUDA — faster-whisper (RTX Tensor Cores + Batched)</option>
+                <option value="webgpu" <%= whisperState.config.device === 'webgpu' ? 'selected' : '' %>>WebGPU GPU — ONNX</option>
+                <option value="cpu" <%= whisperState.config.device === 'cpu' ? 'selected' : '' %>>CPU — ONNX</option>
+                <option value="dml" <%= whisperState.config.device === 'dml' ? 'selected' : '' %>>DirectML GPU — ONNX (Experimental)</option>
+              </select>
+            </div>
+
+            <div class="field" id="cudaComputeField">
+              <label for="whisperCudaComputeType">CUDA Tensor Core Precision</label>
+              <select id="whisperCudaComputeType" class="input">
+                <option value="float16" <%= (whisperState.config.cudaComputeType || 'float16') === 'float16' ? 'selected' : '' %>>float16 — Native Tensor Cores (Recommended)</option>
+                <option value="int8_float16" <%= whisperState.config.cudaComputeType === 'int8_float16' ? 'selected' : '' %>>int8_float16 — Lower VRAM Tensor Core Hybrid</option>
+                <option value="int8" <%= whisperState.config.cudaComputeType === 'int8' ? 'selected' : '' %>>int8 — Smallest VRAM</option>
+              </select>
+              <span class="hint">Used by Native CUDA faster-whisper (CTranslate2)</span>
+            </div>
+
+            <div class="field" id="cudaBatchField">
+              <label for="whisperBatchSize">Batched Inference Size <strong id="whisperBatchVal"><%= whisperState.config.batchSize || 16 %></strong></label>
+              <input type="range" id="whisperBatchSize" class="slider" min="1" max="32" step="1" value="<%= whisperState.config.batchSize || 16 %>" />
+              <span class="hint">8–16 recommended: runs parallel 30s chunks simultaneously on RTX GPU</span>
+            </div>
+
+            <div class="field" id="onnxDtypeField">
+              <label for="whisperDtype">ONNX Quantization (CPU/WebGPU fallback)</label>
               <select id="whisperDtype" class="input">
                 <option value="q8" <%= whisperState.config.dtype === 'q8' ? 'selected' : '' %>>q8 — 8-bit Quantized (Recommended)</option>
                 <option value="q4" <%= whisperState.config.dtype === 'q4' ? 'selected' : '' %>>q4 — 4-bit Compact (Smallest RAM)</option>
                 <option value="fp32" <%= whisperState.config.dtype === 'fp32' ? 'selected' : '' %>>fp32 — Full Precision (Largest)</option>
                 <option value="fp16" <%= whisperState.config.dtype === 'fp16' ? 'selected' : '' %>>fp16 — Half Precision (Some ONNX exports unsupported in ORT 1.30)</option>
-              </select>
-            </div>
-
-            <div class="field">
-              <label for="whisperDevice">Compute Device</label>
-              <select id="whisperDevice" class="input">
-                <option value="auto" <%= whisperState.config.device === 'auto' ? 'selected' : '' %>>Auto-detect (Recommended — picks best local GPU/CPU)</option>
-                <option value="webgpu" <%= whisperState.config.device === 'webgpu' ? 'selected' : '' %>>WebGPU GPU (NVIDIA RTX — stable with q8/q4/fp32)</option>
-                <option value="cpu" <%= whisperState.config.device === 'cpu' ? 'selected' : '' %>>CPU (Stable for all models &amp; precisions)</option>
-                <option value="dml" <%= whisperState.config.device === 'dml' ? 'selected' : '' %>>DirectML GPU (Experimental — auto-falls back to CPU)</option>
               </select>
             </div>
 

@@ -4,87 +4,106 @@ const path = require('path');
 const CONFIG_DIR = path.join(__dirname, '..', 'config');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'whisper.config.json');
 const MODELS_DIR = path.join(__dirname, '..', 'models', 'whisper');
+const FASTER_WHISPER_DIR = path.join(__dirname, '..', 'models', 'faster-whisper');
 
 const WHISPER_MODELS = [
   {
     id: 'onnx-community/whisper-tiny.en',
+    ct2Alias: 'tiny.en',
+    ct2Repo: 'Systran/faster-whisper-tiny.en',
     name: 'Tiny (English)',
     englishOnly: true,
-    approxSize: '~75 MB (q8)',
+    approxSize: '~75 MB',
     speed: 'Fastest',
     accuracy: 'Basic',
     description: 'Ultra-fast English transcription; ideal for quick tests or low-CPU machines.',
   },
   {
     id: 'onnx-community/whisper-tiny',
+    ct2Alias: 'tiny',
+    ct2Repo: 'Systran/faster-whisper-tiny',
     name: 'Tiny (Multilingual)',
     englishOnly: false,
-    approxSize: '~75 MB (q8)',
+    approxSize: '~75 MB',
     speed: 'Fastest',
     accuracy: 'Basic',
     description: 'Ultra-fast multilingual model supporting 99 languages.',
   },
   {
     id: 'onnx-community/whisper-base.en',
+    ct2Alias: 'base.en',
+    ct2Repo: 'Systran/faster-whisper-base.en',
     name: 'Base (English)',
     englishOnly: true,
-    approxSize: '~115 MB (q8)',
+    approxSize: '~145 MB',
     speed: 'Very Fast',
     accuracy: 'Good',
     recommended: true,
-    description: 'Recommended default for English audio — strong accuracy with fast CPU turnaround.',
+    description: 'Recommended default for English audio — strong accuracy with fast turnaround.',
   },
   {
     id: 'onnx-community/whisper-base',
+    ct2Alias: 'base',
+    ct2Repo: 'Systran/faster-whisper-base',
     name: 'Base (Multilingual)',
     englishOnly: false,
-    approxSize: '~115 MB (q8)',
+    approxSize: '~145 MB',
     speed: 'Very Fast',
     accuracy: 'Good',
     description: 'Balanced speed and accuracy across 99 languages.',
   },
   {
     id: 'onnx-community/whisper-small.en',
+    ct2Alias: 'small.en',
+    ct2Repo: 'Systran/faster-whisper-small.en',
     name: 'Small (English)',
     englishOnly: true,
-    approxSize: '~280 MB (q8)',
-    speed: 'Moderate',
+    approxSize: '~480 MB',
+    speed: 'Fast (CUDA)',
     accuracy: 'High',
     description: 'Noticeably higher English accuracy for meetings, lectures, and noisy rooms.',
   },
   {
     id: 'onnx-community/whisper-small',
+    ct2Alias: 'small',
+    ct2Repo: 'Systran/faster-whisper-small',
     name: 'Small (Multilingual)',
     englishOnly: false,
-    approxSize: '~280 MB (q8)',
-    speed: 'Moderate',
+    approxSize: '~480 MB',
+    speed: 'Fast (CUDA)',
     accuracy: 'High',
     description: 'High-accuracy multilingual transcription and translation.',
   },
   {
     id: 'Xenova/whisper-medium.en',
+    ct2Alias: 'medium.en',
+    ct2Repo: 'Systran/faster-whisper-medium.en',
     name: 'Medium (English)',
     englishOnly: true,
-    approxSize: '~800 MB (q8)',
-    speed: 'Slower',
+    approxSize: '~1.5 GB (fp16)',
+    speed: 'Fast on RTX CUDA',
     accuracy: 'Very High',
-    description: 'Studio-grade English transcription accuracy; heavier RAM/CPU usage.',
+    description: 'Studio-grade English accuracy — ~1–2s per 2-min file on RTX 3080 CUDA batched.',
   },
   {
     id: 'Xenova/whisper-medium',
+    ct2Alias: 'medium',
+    ct2Repo: 'Systran/faster-whisper-medium',
     name: 'Medium (Multilingual)',
     englishOnly: false,
-    approxSize: '~800 MB (q8)',
-    speed: 'Slower',
+    approxSize: '~1.5 GB (fp16)',
+    speed: 'Fast on RTX CUDA',
     accuracy: 'Very High',
     description: 'Studio-grade multilingual transcription and translation.',
   },
   {
     id: 'onnx-community/whisper-large-v3-turbo',
+    ct2Alias: 'large-v3-turbo',
+    ct2Repo: 'mobiuslabsgmbh/faster-whisper-large-v3-turbo',
     name: 'Large v3 Turbo (Multilingual)',
     englishOnly: false,
-    approxSize: '~850 MB (q8)',
-    speed: 'Slower',
+    approxSize: '~1.6 GB (fp16)',
+    speed: 'Fast on RTX CUDA',
     accuracy: 'Best',
     description: 'Latest Whisper v3 Turbo multilingual model with top-tier accuracy.',
   },
@@ -105,7 +124,8 @@ const LANGUAGES = [
 ];
 
 const VALID_DTYPES = ['q8', 'q4', 'fp32', 'fp16'];
-const VALID_DEVICES = ['auto', 'cpu', 'webgpu', 'dml'];
+const VALID_CUDA_COMPUTE_TYPES = ['float16', 'int8_float16', 'int8'];
+const VALID_DEVICES = ['auto', 'cuda', 'webgpu', 'cpu', 'dml'];
 const VALID_TASKS = ['transcribe', 'translate'];
 
 function getDefaultWhisperConfig() {
@@ -114,6 +134,8 @@ function getDefaultWhisperConfig() {
     autoTranscribe: true,
     modelId: 'onnx-community/whisper-base.en',
     dtype: 'q8',
+    cudaComputeType: 'float16',
+    batchSize: 16,
     device: 'auto',
     language: 'auto',
     task: 'transcribe',
@@ -139,6 +161,14 @@ function normalizeWhisperConfig(input = {}, existing = null) {
   const modelId = rawModelId && validModelIds.has(rawModelId) ? rawModelId : base.modelId;
 
   const dtype = VALID_DTYPES.includes(input.dtype) ? input.dtype : base.dtype;
+  const cudaComputeType = VALID_CUDA_COMPUTE_TYPES.includes(input.cudaComputeType)
+    ? input.cudaComputeType
+    : base.cudaComputeType;
+  const parsedBatch = Number(input.batchSize);
+  const batchSize =
+    Number.isFinite(parsedBatch) && parsedBatch >= 1 && parsedBatch <= 32
+      ? Math.round(parsedBatch)
+      : base.batchSize;
   const device = VALID_DEVICES.includes(input.device) ? input.device : base.device;
   const task = VALID_TASKS.includes(input.task) ? input.task : base.task;
   const language =
@@ -178,6 +208,8 @@ function normalizeWhisperConfig(input = {}, existing = null) {
         : Boolean(base.autoTranscribe),
     modelId,
     dtype,
+    cudaComputeType,
+    batchSize,
     device,
     language,
     task,
@@ -221,6 +253,14 @@ function saveWhisperConfig(partial) {
 function getModelDir(modelId) {
   const parts = String(modelId || '').split('/').filter(Boolean);
   return path.join(MODELS_DIR, ...parts);
+}
+
+function getFasterWhisperModelDir(ct2Alias) {
+  return path.join(FASTER_WHISPER_DIR, String(ct2Alias || ''));
+}
+
+function getModelInfo(modelId) {
+  return WHISPER_MODELS.find((m) => m.id === modelId) || null;
 }
 
 function getDirStats(dirPath) {
@@ -298,11 +338,18 @@ function getDownloadedDtypes(modelDir) {
 
 function listModelsWithStatus() {
   fs.mkdirSync(MODELS_DIR, { recursive: true });
+  fs.mkdirSync(FASTER_WHISPER_DIR, { recursive: true });
   return WHISPER_MODELS.map((m) => {
     const dir = getModelDir(m.id);
     const stats = getDirStats(dir);
     const downloadedDtypes = getDownloadedDtypes(dir);
     const downloaded = downloadedDtypes.length > 0 || stats.onnxCount >= 2;
+
+    const ct2Dir = getFasterWhisperModelDir(m.ct2Alias);
+    const ct2Bin = path.join(ct2Dir, 'model.bin');
+    const cudaDownloaded = fs.existsSync(ct2Bin) && fs.statSync(ct2Bin).size > 1000000;
+    const ct2Stats = cudaDownloaded ? getDirStats(ct2Dir) : { bytes: 0 };
+
     return {
       ...m,
       downloaded,
@@ -311,24 +358,32 @@ function listModelsWithStatus() {
       fileCount: stats.fileCount,
       diskBytes: stats.bytes,
       diskSizeFormatted: downloaded ? formatBytes(stats.bytes) : 'Not downloaded',
+      cudaDownloaded,
+      cudaDiskBytes: ct2Stats.bytes,
+      cudaDiskSizeFormatted: cudaDownloaded ? formatBytes(ct2Stats.bytes) : 'Not downloaded',
     };
   });
 }
 
 function deleteDownloadedModel(modelId) {
-  const valid = WHISPER_MODELS.some((m) => m.id === modelId);
-  if (!valid) {
+  const model = WHISPER_MODELS.find((m) => m.id === modelId);
+  if (!model) {
     throw new Error(`Unknown Whisper model: ${modelId}`);
   }
   const dir = getModelDir(modelId);
   if (fs.existsSync(dir)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+  const ct2Dir = getFasterWhisperModelDir(model.ct2Alias);
+  if (fs.existsSync(ct2Dir)) {
+    fs.rmSync(ct2Dir, { recursive: true, force: true });
+  }
   return listModelsWithStatus();
 }
 
 module.exports = {
   MODELS_DIR,
+  FASTER_WHISPER_DIR,
   WHISPER_MODELS,
   LANGUAGES,
   getDefaultWhisperConfig,
@@ -336,6 +391,8 @@ module.exports = {
   loadWhisperConfig,
   saveWhisperConfig,
   getModelDir,
+  getFasterWhisperModelDir,
+  getModelInfo,
   listModelsWithStatus,
   deleteDownloadedModel,
 };

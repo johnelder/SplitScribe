@@ -2,17 +2,20 @@ const EventEmitter = require('events');
 const fs = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
-const { fork } = require('child_process');
+const { fork, spawn } = require('child_process');
 const {
   MODELS_DIR,
+  FASTER_WHISPER_DIR,
   LANGUAGES,
   loadWhisperConfig,
   saveWhisperConfig,
   getModelDir,
+  getFasterWhisperModelDir,
+  getModelInfo,
   listModelsWithStatus,
   deleteDownloadedModel,
 } = require('./whisperConfig');
-const { detectHardware, resolveWhisperDevice } = require('./hardware');
+const { getCudaPythonPath, detectHardware, resolveWhisperDevice } = require('./hardware');
 const {
   getDiarizationModelStatus,
   downloadDiarizationModels,
@@ -80,6 +83,59 @@ function getTranscriptTxtPath(recordingsDir, wavFilename, { forWrite = false } =
   const existing = resolveRecordingPath(recordingsDir, txtName);
   if (existing) return existing.fullPath;
   return getTargetRecordingPath(recordingsDir, txtName);
+}
+
+function isCudaModelDownloaded(modelId) {
+  const info = getModelInfo(modelId);
+  if (!info) return false;
+  const dir = getFasterWhisperModelDir(info.ct2Alias);
+  const binPath = path.join(dir, 'model.bin');
+  const cfgPath = path.join(dir, 'config.json');
+  return (
+    fs.existsSync(binPath) &&
+    fs.statSync(binPath).size > 1000000 &&
+    fs.existsSync(cfgPath)
+  );
+}
+
+const CT2_WANTED_FILES = [
+  'config.json',
+  'preprocessor_config.json',
+  'tokenizer.json',
+  'vocabulary.txt',
+  'vocabulary.json',
+  'model.bin',
+];
+
+async function resolveCudaModelFiles(modelId) {
+  const info = getModelInfo(modelId);
+  if (!info || !info.ct2Repo) {
+    throw new Error(`No CTranslate2 CUDA repo configured for ${modelId}`);
+  }
+  const apiUrl = `https://huggingface.co/api/models/${info.ct2Repo}?blobs=true`;
+  const res = await fetch(apiUrl);
+  if (!res.ok) {
+    throw new Error(`Could not fetch CUDA model manifest for ${info.ct2Repo} (HTTP ${res.status})`);
+  }
+  const data = await res.json();
+  const byName = new Map((data.siblings || []).map((s) => [s.rfilename, s]));
+
+  const files = [];
+  for (const name of CT2_WANTED_FILES) {
+    const s = byName.get(name);
+    if (s) {
+      files.push({
+        rfilename: name,
+        size: Number(s.size || s.lfs?.size || 0),
+      });
+    }
+  }
+
+  if (!files.some((f) => f.rfilename === 'model.bin')) {
+    throw new Error(`CUDA model repo ${info.ct2Repo} is missing model.bin`);
+  }
+
+  return { info, files };
 }
 
 function isModelDtypeDownloaded(modelId, dtype = 'q8') {
@@ -199,6 +255,10 @@ class WhisperService extends EventEmitter {
     this.config = loadWhisperConfig();
 
     this.worker = null;
+    this.cudaWorker = null;
+    this.cudaStderrTail = [];
+    this.cudaStdoutBuf = '';
+    this.cudaPendingRpc = new Map();
     this.idleUnloadTimer = null;
     this.msgCounter = 0;
     this.pendingRpc = new Map();
@@ -253,18 +313,118 @@ class WhisperService extends EventEmitter {
       }
       this.worker = null;
     }
+    if (this.cudaWorker) {
+      try {
+        this.cudaWorker.kill();
+      } catch (_e) {
+        // ignore
+      }
+      this.cudaWorker = null;
+    }
   }
 
   _scheduleIdleUnload() {
     this._clearIdleUnloadTimer();
-    if (!this.worker || this.activeJob || this.queue.length > 0) return;
+    if ((!this.worker && !this.cudaWorker) || this.activeJob || this.queue.length > 0) return;
 
-    // Terminate idle child process after inactivity so ONNX Runtime frees all native RAM
+    // Terminate idle worker process(es) after inactivity so ONNX & CUDA VRAM/RAM are freed
     this.idleUnloadTimer = setTimeout(() => {
-      if (!this.activeJob && this.queue.length === 0 && this.worker) {
+      if (!this.activeJob && this.queue.length === 0 && (this.worker || this.cudaWorker)) {
         this._killWorker();
       }
     }, WORKER_IDLE_UNLOAD_MS);
+  }
+
+  _ensureCudaWorker() {
+    this._clearIdleUnloadTimer();
+    if (this.cudaWorker && !this.cudaWorker.killed && this.cudaWorker.exitCode === null) {
+      return this.cudaWorker;
+    }
+
+    const pyPath = getCudaPythonPath();
+    if (!pyPath) {
+      throw new Error('Native CUDA Python venv (.venv-cuda) is not installed.');
+    }
+
+    fs.mkdirSync(FASTER_WHISPER_DIR, { recursive: true });
+    this.cudaStderrTail = [];
+    this.cudaStdoutBuf = '';
+
+    const child = spawn(pyPath, ['-u', path.join(__dirname, 'fasterWhisperWorker.py')], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+    });
+
+    child.stdout.on('data', (chunk) => {
+      this.cudaStdoutBuf += chunk.toString('utf8');
+      let nlIdx;
+      while ((nlIdx = this.cudaStdoutBuf.indexOf('\n')) !== -1) {
+        const line = this.cudaStdoutBuf.slice(0, nlIdx).trim();
+        this.cudaStdoutBuf = this.cudaStdoutBuf.slice(nlIdx + 1);
+        if (!line) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch (_e) {
+          continue;
+        }
+        if (msg.id && this.cudaPendingRpc.has(msg.id)) {
+          const { resolve, reject } = this.cudaPendingRpc.get(msg.id);
+          this.cudaPendingRpc.delete(msg.id);
+          if (msg.ok) {
+            resolve(msg.result);
+          } else {
+            reject(new Error(msg.error || 'CUDA faster-whisper worker error'));
+          }
+        }
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      const text = chunk.toString('utf8').trim();
+      if (text) {
+        this.cudaStderrTail.push(text);
+        if (this.cudaStderrTail.length > 15) this.cudaStderrTail.shift();
+      }
+    });
+
+    child.on('error', (err) => {
+      for (const { reject } of this.cudaPendingRpc.values()) {
+        reject(err);
+      }
+      this.cudaPendingRpc.clear();
+      if (this.cudaWorker === child) this.cudaWorker = null;
+    });
+
+    child.on('exit', (code, signal) => {
+      const stderrMsg = this.cudaStderrTail.join(' | ');
+      const exitErr = new Error(
+        `CUDA faster-whisper worker exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})${stderrMsg ? `: ${stderrMsg}` : ''}`
+      );
+      for (const { reject } of this.cudaPendingRpc.values()) {
+        reject(exitErr);
+      }
+      this.cudaPendingRpc.clear();
+      if (this.cudaWorker === child) this.cudaWorker = null;
+    });
+
+    this.cudaWorker = child;
+    return this.cudaWorker;
+  }
+
+  _callCudaWorker(type, payload) {
+    const worker = this._ensureCudaWorker();
+    const id = ++this.msgCounter;
+    return new Promise((resolve, reject) => {
+      this.cudaPendingRpc.set(id, { resolve, reject });
+      try {
+        worker.stdin.write(`${JSON.stringify({ id, type, payload })}\n`);
+      } catch (err) {
+        this.cudaPendingRpc.delete(id);
+        reject(err);
+      }
+    });
   }
 
   _ensureWorker() {
@@ -370,11 +530,17 @@ class WhisperService extends EventEmitter {
     }
 
     const dtype = options.dtype || this.config.dtype || 'q8';
+    const requestedDevice = options.device || this.config.device || 'auto';
+    const resolvedDevice = await resolveWhisperDevice(requestedDevice, {
+      hardware: this.hardware,
+    });
+    const isCuda = resolvedDevice === 'cuda';
 
     this.downloadState = {
       active: true,
       modelId,
-      file: 'Fetching file manifest…',
+      backend: isCuda ? 'cuda' : 'onnx',
+      file: isCuda ? 'Fetching CUDA CTranslate2 manifest…' : 'Fetching ONNX manifest…',
       progress: 0,
       overallPct: 0,
       status: 'downloading',
@@ -383,16 +549,29 @@ class WhisperService extends EventEmitter {
     this.emit('download', { ...this.downloadState });
 
     try {
-      const files = await resolveModelFiles(modelId, dtype);
-      const modelDir = getModelDir(modelId);
+      let files;
+      let targetDir;
+      let repoForUrl;
+
+      if (isCuda) {
+        const resolved = await resolveCudaModelFiles(modelId);
+        files = resolved.files;
+        targetDir = getFasterWhisperModelDir(resolved.info.ct2Alias);
+        repoForUrl = resolved.info.ct2Repo;
+      } else {
+        files = await resolveModelFiles(modelId, dtype);
+        targetDir = getModelDir(modelId);
+        repoForUrl = modelId;
+      }
+
       const grandTotal = files.reduce((acc, f) => acc + (f.size || 0), 0);
 
       let completedBytesBeforeCurrent = 0;
       let lastEmitAt = 0;
 
       for (const fileInfo of files) {
-        const destPath = path.join(modelDir, ...fileInfo.rfilename.split('/'));
-        const fileUrl = `https://huggingface.co/${modelId}/resolve/main/${fileInfo.rfilename}`;
+        const destPath = path.join(targetDir, ...fileInfo.rfilename.split('/'));
+        const fileUrl = `https://huggingface.co/${repoForUrl}/resolve/main/${fileInfo.rfilename}`;
 
         const emitProgress = (loaded, total, force) => {
           const now = Date.now();
@@ -409,6 +588,7 @@ class WhisperService extends EventEmitter {
           this.downloadState = {
             active: true,
             modelId,
+            backend: isCuda ? 'cuda' : 'onnx',
             file: fileInfo.rfilename,
             progress: filePct,
             loaded,
@@ -624,55 +804,112 @@ class WhisperService extends EventEmitter {
       this.emit('queue', this.getState().queue);
 
       try {
-        // Stream-download Whisper model to disk first only if not cached yet
-        if (!isModelDtypeDownloaded(job.config.modelId, job.config.dtype) && !this.downloadState.active) {
-          await this.downloadModel(job.config.modelId, { dtype: job.config.dtype });
-        }
+        const resolvedDevice = await resolveWhisperDevice(job.config.device, {
+          hardware: this.hardware,
+        });
+        const effectiveConfig = { ...job.config, device: resolvedDevice };
+        const modelInfo = getModelInfo(job.config.modelId);
 
         // Stream-download speaker diarization models (~42 MB) if enabled & not cached yet
         if (job.config.diarizationEnabled && !getDiarizationModelStatus().downloaded && !this.diarizationDownloadState.active) {
           await this.downloadDiarization();
         }
 
-        const resolvedDevice = await resolveWhisperDevice(job.config.device, {
-          hardware: this.hardware,
-        });
-        const effectiveConfig = { ...job.config, device: resolvedDevice };
-
         let result;
         let usedDevice = resolvedDevice;
-        try {
-          result = await this._callWorker('transcribe', {
-            filePath: job.filePath,
-            filename: job.filename,
-            config: effectiveConfig,
-          });
-        } catch (firstErr) {
-          // If a GPU backend (dml/webgpu) fails or crashes natively,
-          // automatically retry in a fresh isolated worker on CPU so transcription still succeeds.
-          if (resolvedDevice !== 'cpu') {
+
+        if (resolvedDevice === 'cuda') {
+          try {
+            // Stream-download CTranslate2 CUDA model to disk first if not cached
+            if (!isCudaModelDownloaded(job.config.modelId) && !this.downloadState.active) {
+              await this.downloadModel(job.config.modelId, { device: 'cuda' });
+            }
+
+            result = await this._callCudaWorker('transcribe', {
+              filePath: job.filePath,
+              filename: job.filename,
+              config: {
+                ...effectiveConfig,
+                modelAlias: modelInfo ? modelInfo.ct2Alias : 'base.en',
+                cudaComputeType: job.config.cudaComputeType || 'float16',
+                batchSize: job.config.batchSize || 16,
+                downloadRoot: FASTER_WHISPER_DIR,
+              },
+            });
+
+            // Optional pure-Node sherpa-onnx speaker diarization aligned onto CUDA Whisper chunks
+            if (job.config.diarizationEnabled) {
+              try {
+                const diarResult = await this._callWorker('diarize', {
+                  filePath: job.filePath,
+                  chunks: result.chunks,
+                  config: effectiveConfig,
+                });
+                result.chunks = diarResult.chunks;
+                result.speakers = diarResult.speakers;
+                result.diarizationSegments = diarResult.diarizationSegments;
+                result.diarizationMs = diarResult.diarizationMs;
+              } catch (dErr) {
+                result.diarizationError = dErr.message;
+              }
+            }
+          } catch (cudaErr) {
+            // Automatic fallback to ONNX CPU if CUDA fails
             this.emit('deviceFallback', {
               filename: job.filename,
               modelId: job.config.modelId,
-              fromDevice: resolvedDevice,
+              fromDevice: 'cuda',
               toDevice: 'cpu',
-              reason: firstErr.message,
+              reason: cudaErr.message,
             });
             usedDevice = 'cpu';
+            if (!isModelDtypeDownloaded(job.config.modelId, job.config.dtype) && !this.downloadState.active) {
+              await this.downloadModel(job.config.modelId, { dtype: job.config.dtype, device: 'cpu' });
+            }
             result = await this._callWorker('transcribe', {
               filePath: job.filePath,
               filename: job.filename,
               config: { ...effectiveConfig, device: 'cpu' },
             });
-          } else {
-            throw firstErr;
+          }
+        } else {
+          // ONNX backend (webgpu / cpu / dml)
+          if (!isModelDtypeDownloaded(job.config.modelId, job.config.dtype) && !this.downloadState.active) {
+            await this.downloadModel(job.config.modelId, { dtype: job.config.dtype, device: resolvedDevice });
+          }
+
+          try {
+            result = await this._callWorker('transcribe', {
+              filePath: job.filePath,
+              filename: job.filename,
+              config: effectiveConfig,
+            });
+          } catch (firstErr) {
+            if (resolvedDevice !== 'cpu') {
+              this.emit('deviceFallback', {
+                filename: job.filename,
+                modelId: job.config.modelId,
+                fromDevice: resolvedDevice,
+                toDevice: 'cpu',
+                reason: firstErr.message,
+              });
+              usedDevice = 'cpu';
+              result = await this._callWorker('transcribe', {
+                filePath: job.filePath,
+                filename: job.filename,
+                config: { ...effectiveConfig, device: 'cpu' },
+              });
+            } else {
+              throw firstErr;
+            }
           }
         }
 
         const transcriptData = {
           filename: job.filename,
           modelId: result.modelId,
-          dtype: job.config.dtype,
+          dtype: usedDevice === 'cuda' ? (result.computeType || job.config.cudaComputeType || 'float16') : job.config.dtype,
+          batchSize: usedDevice === 'cuda' ? (result.batchSize || job.config.batchSize || 16) : null,
           device: result.device || usedDevice,
           requestedDevice: job.config.device,
           language: job.config.language,

@@ -170,9 +170,11 @@ whisper.on('transcript', (data) => {
     Array.isArray(data.speakers) && data.speakers.length > 0
       ? ` · ${data.speakers.length} speaker${data.speakers.length === 1 ? '' : 's'}`
       : '';
+  const batchNote = data.batchSize ? ` batch=${data.batchSize}` : '';
+  const deviceNote = `${data.device} ${data.dtype}${batchNote}`;
   recorder.logEvent(
     'WHISPER_TRANSCRIBED',
-    `Transcribed ${data.filename} in ${(data.processingMs / 1000).toFixed(1)}s (${data.device}${spkNote}) — ${preview}`,
+    `Transcribed ${data.filename} in ${(data.processingMs / 1000).toFixed(1)}s (${deviceNote}${spkNote}) — ${preview}`,
     {
       filename: data.filename,
       modelId: data.modelId,

@@ -161,6 +161,31 @@ process.on('message', async (msg) => {
       return;
     }
 
+    if (type === 'diarize') {
+      const { filePath, chunks, config } = payload;
+      const diarStart = Date.now();
+      const audio = await decodeAudioToFloat32Mono16k(filePath);
+      const diarizer = getDiarizer({
+        numSpeakers: config.diarizationNumSpeakers,
+        threshold: config.diarizationThreshold,
+      });
+      const rawSegments = diarizer.process(audio);
+      const aligned = alignChunksWithSpeakers(chunks || [], rawSegments);
+      if (process.send) {
+        process.send({
+          id,
+          ok: true,
+          result: {
+            chunks: aligned.chunks,
+            speakers: aligned.speakers,
+            diarizationSegments: aligned.diarizationSegments,
+            diarizationMs: Date.now() - diarStart,
+          },
+        });
+      }
+      return;
+    }
+
     if (type === 'transcribe') {
       const { filePath, filename, config } = payload;
       const startTime = Date.now();

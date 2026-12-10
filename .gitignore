@@ -1,4 +1,5 @@
 node_modules/
+.venv-cuda/
 recordings/
 models/
 config/llm.config.json

@@ -171,6 +171,9 @@
   const whisperDownloadFile = document.getElementById('whisperDownloadFile');
   const whisperModelsListEl = document.getElementById('whisperModelsList');
   const whisperDtypeSelect = document.getElementById('whisperDtype');
+  const whisperCudaComputeSelect = document.getElementById('whisperCudaComputeType');
+  const whisperBatchSizeInput = document.getElementById('whisperBatchSize');
+  const whisperBatchVal = document.getElementById('whisperBatchVal');
   const whisperDeviceSelect = document.getElementById('whisperDevice');
   const whisperLanguageSelect = document.getElementById('whisperLanguage');
   const whisperLangHint = document.getElementById('whisperLangHint');
@@ -1092,6 +1095,8 @@
       autoTranscribe: Boolean(whisperAutoTranscribeInput.checked),
       modelId: whisperState.config?.modelId || 'onnx-community/whisper-base.en',
       dtype: whisperDtypeSelect.value,
+      cudaComputeType: whisperCudaComputeSelect.value,
+      batchSize: Number(whisperBatchSizeInput.value) || 16,
       device: whisperDeviceSelect.value,
       language: whisperLanguageSelect.value,
       task: whisperTaskSelect.value,
@@ -1109,6 +1114,11 @@
     whisperEnabledInput.checked = Boolean(cfg.enabled);
     whisperAutoTranscribeInput.checked = Boolean(cfg.autoTranscribe);
     if (cfg.dtype) whisperDtypeSelect.value = cfg.dtype;
+    if (cfg.cudaComputeType) whisperCudaComputeSelect.value = cfg.cudaComputeType;
+    if (cfg.batchSize) {
+      whisperBatchSizeInput.value = String(cfg.batchSize);
+      whisperBatchVal.textContent = String(cfg.batchSize);
+    }
     if (cfg.device) whisperDeviceSelect.value = cfg.device;
     if (cfg.language) whisperLanguageSelect.value = cfg.language;
     if (cfg.task) whisperTaskSelect.value = cfg.task;
@@ -1122,6 +1132,15 @@
       diarThresholdVal.textContent = String(cfg.diarizationThreshold);
     }
     updateWhisperLanguageLock();
+  }
+
+  function isCudaBackendSelected() {
+    const dev = whisperDeviceSelect.value || whisperState.config?.device || 'auto';
+    if (dev === 'cuda') return true;
+    if (dev === 'auto') {
+      return whisperState.hardware?.recommendedDevice === 'cuda';
+    }
+    return false;
   }
 
   function speakerColorClass(speakerId) {
@@ -1142,10 +1161,13 @@
       Array.isArray(hw.gpus) && hw.gpus.length > 0
         ? hw.gpus.map((g) => `${g.name} (${g.vramGb} GB VRAM, driver ${g.driverVersion})`).join(', ')
         : 'No NVIDIA GPU detected';
+    const cudaText = hw.cudaRuntime?.available
+      ? `Native CUDA: faster-whisper ${hw.cudaRuntime.fasterWhisperVersion} / CTranslate2 ${hw.cudaRuntime.ctranslate2Version}`
+      : 'Native CUDA: unavailable';
     const backends = Array.isArray(hw.ortBackends) ? hw.ortBackends.join(', ') : 'cpu';
 
     hardwareDetailsEl.textContent =
-      `GPU: ${gpuText} · CPU: ${hw.cpu?.cores || '?'} cores · RAM: ${hw.memory?.totalRamGb || '?'} GB · ONNX Backends: ${backends}`;
+      `GPU: ${gpuText} · ${cudaText} · CPU: ${hw.cpu?.cores || '?'} cores · RAM: ${hw.memory?.totalRamGb || '?'} GB · ONNX: ${backends}`;
     hardwareReasonEl.textContent = `Auto-detect selects: ${(hw.recommendedDevice || 'cpu').toUpperCase()} — ${hw.reason || ''}`;
   }
 
@@ -1275,6 +1297,7 @@
   function renderWhisperModels() {
     const models = whisperState.models || [];
     const selectedId = whisperState.config?.modelId;
+    const useCuda = isCudaBackendSelected();
     const activeDtype = whisperDtypeSelect.value || whisperState.config?.dtype || 'q8';
     const dl = whisperState.download || {};
 
@@ -1283,13 +1306,30 @@
         const isSelected = m.id === selectedId;
         const isDownloadingThis = dl.active && dl.modelId === m.id;
         const dtypes = Array.isArray(m.downloadedDtypes) ? m.downloadedDtypes : [];
-        const hasActiveDtype = dtypes.includes(activeDtype);
-        const dtypeTagText =
-          dtypes.length > 0
-            ? `✓ Downloaded [${dtypes.join(', ')}] (${m.diskSizeFormatted})`
-            : m.downloaded
-              ? `✓ Downloaded (${m.diskSizeFormatted})`
-              : m.approxSize;
+        const hasActiveTarget = useCuda ? Boolean(m.cudaDownloaded) : dtypes.includes(activeDtype);
+        const anyDownloaded = Boolean(m.downloaded || m.cudaDownloaded);
+
+        const tags = [];
+        if (m.cudaDownloaded) {
+          tags.push(`<span class="model-tag downloaded">✓ CUDA (${escapeHtml(m.cudaDiskSizeFormatted)})</span>`);
+        }
+        if (m.downloaded) {
+          const dtText = dtypes.length > 0 ? `[${dtypes.join(', ')}]` : '';
+          tags.push(`<span class="model-tag downloaded">✓ ONNX ${escapeHtml(dtText)} (${escapeHtml(m.diskSizeFormatted)})</span>`);
+        }
+        if (!anyDownloaded) {
+          tags.push(`<span class="model-tag">${escapeHtml(m.approxSize)}</span>`);
+        }
+
+        const btnLabel = isDownloadingThis
+          ? `Downloading ${dl.overallPct || 0}%`
+          : useCuda
+            ? hasActiveTarget
+              ? 'Verify (CUDA)'
+              : 'Download (CUDA)'
+            : hasActiveTarget
+              ? `Verify (${escapeHtml(activeDtype)})`
+              : `Download (${escapeHtml(activeDtype)})`;
 
         return `
           <div class="model-row ${isSelected ? 'selected' : ''}">
@@ -1299,7 +1339,7 @@
                 <div class="model-title-line">
                   <span>${escapeHtml(m.name)}</span>
                   ${m.recommended ? '<span class="model-tag recommended">Recommended</span>' : ''}
-                  <span class="model-tag ${m.downloaded ? 'downloaded' : ''}">${escapeHtml(dtypeTagText)}</span>
+                  ${tags.join('')}
                 </div>
                 <div class="model-desc">${escapeHtml(m.description)}</div>
                 <div class="model-meta">
@@ -1307,21 +1347,21 @@
                   <span>·</span>
                   <span>Accuracy: ${escapeHtml(m.accuracy)}</span>
                   <span>·</span>
-                  <span>${escapeHtml(m.id)}</span>
+                  <span>${escapeHtml(useCuda ? m.ct2Repo || m.id : m.id)}</span>
                 </div>
               </div>
             </label>
             <div class="model-row-actions">
               <button
                 type="button"
-                class="btn ${hasActiveDtype ? 'btn-ghost' : 'btn-primary'} btn-sm"
+                class="btn ${hasActiveTarget ? 'btn-ghost' : 'btn-primary'} btn-sm"
                 data-download-model="${escapeHtml(m.id)}"
                 ${dl.active ? 'disabled' : ''}
               >
-                ${isDownloadingThis ? `Downloading ${dl.overallPct || 0}%` : hasActiveDtype ? `Verify (${escapeHtml(activeDtype)})` : `Download (${escapeHtml(activeDtype)})`}
+                ${btnLabel}
               </button>
               ${
-                m.downloaded
+                anyDownloaded
                   ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-delete-model="${escapeHtml(m.id)}" ${dl.active ? 'disabled' : ''}>Delete</button>`
                   : ''
               }
@@ -2532,6 +2572,11 @@
   whisperEnabledInput.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
   whisperAutoTranscribeInput.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
   whisperDtypeSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  whisperCudaComputeSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
+  whisperBatchSizeInput.addEventListener('input', () => {
+    whisperBatchVal.textContent = String(whisperBatchSizeInput.value);
+    saveWhisperSettings();
+  });
   whisperDeviceSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
   whisperLanguageSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
   whisperTaskSelect.addEventListener('change', () => saveWhisperSettings({ immediate: true }));
