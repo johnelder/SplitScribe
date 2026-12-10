@@ -10,11 +10,19 @@
   };
 
   const STORAGE_KEYS = {
-    recorder: 'pieceRecorder.settings.v1',
-    llm: 'pieceRecorder.llmConfig.v1',
-    whisper: 'pieceRecorder.whisperConfig.v1',
-    ui: 'pieceRecorder.ui.v1',
-    theme: 'pieceRecorder.theme.v1',
+    recorder: 'splitScribe.settings.v1',
+    llm: 'splitScribe.llmConfig.v1',
+    whisper: 'splitScribe.whisperConfig.v1',
+    ui: 'splitScribe.ui.v1',
+    theme: 'splitScribe.theme.v1',
+  };
+
+  const LEGACY_STORAGE_KEYS = {
+    'splitScribe.settings.v1': 'pieceRecorder.settings.v1',
+    'splitScribe.llmConfig.v1': 'pieceRecorder.llmConfig.v1',
+    'splitScribe.whisperConfig.v1': 'pieceRecorder.whisperConfig.v1',
+    'splitScribe.ui.v1': 'pieceRecorder.ui.v1',
+    'splitScribe.theme.v1': 'pieceRecorder.theme.v1',
   };
 
   const THEMES = [
@@ -252,7 +260,13 @@
   // --- localStorage Helpers ---
   function readStorage(key) {
     try {
-      const raw = window.localStorage.getItem(key);
+      let raw = window.localStorage.getItem(key);
+      if (!raw && LEGACY_STORAGE_KEYS[key]) {
+        raw = window.localStorage.getItem(LEGACY_STORAGE_KEYS[key]);
+        if (raw) {
+          window.localStorage.setItem(key, raw);
+        }
+      }
       return raw ? JSON.parse(raw) : null;
     } catch (_err) {
       return null;
@@ -599,14 +613,16 @@
   function loadSavedTheme() {
     let saved = THEMES[0].id;
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEYS.theme);
+      const raw =
+        window.localStorage.getItem(STORAGE_KEYS.theme) ||
+        window.localStorage.getItem(LEGACY_STORAGE_KEYS[STORAGE_KEYS.theme]);
       if (raw && THEMES.some((t) => t.id === raw)) {
         saved = raw;
       }
     } catch (_e) {
       // ignore
     }
-    applyTheme(saved, { save: false });
+    applyTheme(saved, { save: true });
   }
 
   function drawVuMeter() {
@@ -1721,7 +1737,7 @@
   exportJsonBtn.addEventListener('click', () => {
     downloadBlob(
       JSON.stringify(allLogs, null, 2),
-      `piece-recorder-timing-log-${Date.now()}.json`,
+      `splitscribe-timing-log-${Date.now()}.json`,
       'application/json'
     );
   });
@@ -1738,7 +1754,7 @@
     }
     downloadBlob(
       lines.join('\n'),
-      `piece-recorder-timing-log-${Date.now()}.csv`,
+      `splitscribe-timing-log-${Date.now()}.csv`,
       'text/csv'
     );
   });
@@ -2320,7 +2336,7 @@
       rt.sessionName && rt.sessionName !== rt.sessionId
         ? `${rt.sessionName} (${rt.sessionId})`
         : `Session ${rt.sessionId}`;
-    lines.push(`=== Piece Recorder Running Transcript — ${titleLabel} ===`);
+    lines.push(`=== SplitScribe Running Transcript — ${titleLabel} ===`);
     if (rt.sessionNotes) lines.push(`Notes: ${rt.sessionNotes}`);
     if (rt.deviceName) lines.push(`Device: ${rt.deviceName}`);
     lines.push(

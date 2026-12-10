@@ -1,7 +1,7 @@
 module.exports = {
   apps: [
     {
-      name: 'piece-recorder',
+      name: 'splitscribe',
       script: './server.js',
       cwd: __dirname,
       instances: 1,

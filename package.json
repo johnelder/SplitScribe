@@ -1,7 +1,7 @@
 {
-  "name": "piece-recorder",
+  "name": "splitscribe",
   "version": "1.0.0",
-  "description": "Node.js/Express + EJS audio recorder that detects local devices and splits files after 20MB at quiet moments with live timing logs.",
+  "description": "SplitScribe — Node.js/Express + EJS audio recorder with 20 MB quiet-moment splitting, session management, local Whisper AI (CUDA/ONNX), and speaker diarization.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

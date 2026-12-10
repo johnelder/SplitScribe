@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Piece Recorder — 20 MB Quiet-Split Audio Recorder</title>
+  <title>SplitScribe — 20 MB Quiet-Split Audio Recorder &amp; Transcriber</title>
   <script>
     (function () {
       try {
-        var t = window.localStorage.getItem('pieceRecorder.theme.v1');
+        var t = window.localStorage.getItem('splitScribe.theme.v1') || window.localStorage.getItem('pieceRecorder.theme.v1');
         if (t === 'midnight' || t === 'amber' || t === 'daylight') {
           document.documentElement.setAttribute('data-theme', t);
         }
@@ -22,7 +22,7 @@
       <div class="brand">
         <div class="rec-dot" id="headerRecDot"></div>
         <div>
-          <h1>Piece Recorder</h1>
+          <h1>SplitScribe</h1>
           <p class="subtitle">Local Audio Capture &middot; 20 MB Auto-Split at Quiet Moments</p>
         </div>
       </div>

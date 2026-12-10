@@ -385,7 +385,7 @@ function formatRunningTranscriptText(rt, { includeSplits = true, includeLimitMar
     rt.sessionName && rt.sessionName !== rt.sessionId
       ? `${rt.sessionName} (${rt.sessionId})`
       : `Session ${rt.sessionId}`;
-  lines.push(`=== Piece Recorder Running Transcript — ${titleLabel} ===`);
+  lines.push(`=== SplitScribe Running Transcript — ${titleLabel} ===`);
   if (rt.sessionNotes) lines.push(`Notes: ${rt.sessionNotes}`);
   if (rt.deviceName) lines.push(`Device: ${rt.deviceName}`);
   lines.push(

@@ -719,5 +719,5 @@ process.on('SIGINT', handleShutdown);
 process.on('SIGTERM', handleShutdown);
 
 app.listen(PORT, () => {
-  console.log(`Piece Recorder running at http://localhost:${PORT}`);
+  console.log(`SplitScribe running at http://localhost:${PORT}`);
 });

@@ -1,8 +1,8 @@
-# Piece Recorder (Open-Source Power-User & Server Edition)
+# SplitScribe (Open-Source Power-User & Server Edition)
 
 A self-hosted **Node.js / Express + EJS** local audio capture, quiet-moment auto-splitting, and AI transcription workbench built for **developers, audio engineers, researchers, and power users** who want full control over capture parameters, hardware acceleration backends, and local inference pipelines.
 
-Piece Recorder discovers local audio capture devices on the host machine, records 16-bit PCM `.wav` segments up to **20 MB**, waits for a **quiet moment** to cleanly finalize each RIFF/WAVE header and open the next file without dropping audio, organizes recordings into **portable per-session folders**, transcribes pieces locally using **Native CUDA `faster-whisper`** (with ONNX WebGPU/DirectML/CPU fallback) and pure-Node **Speaker Diarization (`sherpa-onnx`)**, and assembles a live **Document / Timeline Running Transcript** with all marked times inline.
+SplitScribe discovers local audio capture devices on the host machine, records 16-bit PCM `.wav` segments up to **20 MB**, waits for a **quiet moment** to cleanly finalize each RIFF/WAVE header and open the next file without dropping audio, organizes recordings into **portable per-session folders**, transcribes pieces locally using **Native CUDA `faster-whisper`** (with ONNX WebGPU/DirectML/CPU fallback) and pure-Node **Speaker Diarization (`sherpa-onnx`)**, and assembles a live **Document / Timeline Running Transcript** with all marked times inline.
 
 > **Open-Source & Self-Hosted:** This repository is the free, open-source edition designed to run locally or on a workstation/home server—exposing granular dBFS threshold controls, real-time SSE telemetry, PM2 process management, full REST/SSE APIs, and direct Whisper/CUDA tuning.
 
@@ -63,7 +63,7 @@ Piece Recorder discovers local audio capture devices on the host machine, record
 ## Project Structure
 
 ```text
-piece-recorder/
+splitscribe/
 ├── server.js                    # Express app, EJS rendering, REST API, SSE broadcaster
 ├── ecosystem.config.js          # PM2 config (port 3001, scoped watch & ignore rules)
 ├── package.json
@@ -152,8 +152,8 @@ Useful PM2 commands:
 
 ```powershell
 pm2 status
-pm2 logs piece-recorder
-pm2 delete piece-recorder; pm2 start ecosystem.config.js
+pm2 logs splitscribe
+pm2 delete splitscribe; pm2 start ecosystem.config.js
 ```
 
 ---
