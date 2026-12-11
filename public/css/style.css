@@ -635,6 +635,16 @@ body {
   border-color: var(--red-border);
 }
 
+.btn-danger {
+  background: var(--red);
+  color: var(--btn-record-text);
+  border-color: var(--red-border);
+}
+
+.btn-danger:not(:disabled):hover {
+  filter: brightness(1.08);
+}
+
 .btn-theme-toggle {
   background: var(--surface-2);
   color: var(--text);
@@ -1035,6 +1045,12 @@ body {
   border: 1px solid var(--green-border);
 }
 
+.ev-WHISPER_STOPPED {
+  background: var(--amber-soft-2);
+  color: var(--amber-text);
+  border: 1px solid var(--amber-border);
+}
+
 .ev-AUTO_STOP {
   background: var(--amber-soft-2);
   color: var(--amber-text-light);
@@ -1298,6 +1314,10 @@ body {
   flex-wrap: wrap;
 }
 
+.whisper-queue-stop-btn {
+  margin-left: auto;
+}
+
 /* Modals */
 .modal-backdrop {
   position: fixed;
@@ -1412,6 +1432,48 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+.whisper-runtime-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.whisper-runtime-card.active {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+}
+
+.whisper-runtime-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 280px;
+}
+
+.whisper-runtime-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.86rem;
+}
+
+.whisper-runtime-note {
+  color: var(--green-text);
+}
+
+.model-tag.busy {
+  color: var(--amber-text);
+  border-color: var(--amber-border);
+  background: var(--amber-soft-2);
 }
 
 .whisper-download-box {

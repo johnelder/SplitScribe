@@ -294,6 +294,23 @@ class WhisperService extends EventEmitter {
     this.activeJob = null;
     this.recentCompleted = [];
     this.processingQueue = false;
+    this.stopGeneration = 0;
+  }
+
+  getWorkerStatus() {
+    const cudaAlive = Boolean(
+      this.cudaWorker && !this.cudaWorker.killed && this.cudaWorker.exitCode === null
+    );
+    const onnxAlive = Boolean(
+      this.worker && !this.worker.killed && this.worker.exitCode === null
+    );
+    return {
+      loaded: cudaAlive || onnxAlive,
+      cudaLoaded: cudaAlive,
+      onnxLoaded: onnxAlive,
+      cudaPid: cudaAlive ? this.cudaWorker.pid : null,
+      onnxPid: onnxAlive ? this.worker.pid : null,
+    };
   }
 
   _clearIdleUnloadTimer() {
@@ -303,24 +320,95 @@ class WhisperService extends EventEmitter {
     }
   }
 
-  _killWorker() {
+  _killWorker({ force = false } = {}) {
     this._clearIdleUnloadTimer();
+    const hadAny = Boolean(this.worker || this.cudaWorker);
+
     if (this.worker) {
-      try {
-        this.worker.kill();
-      } catch (_e) {
-        // ignore
-      }
+      const proc = this.worker;
       this.worker = null;
-    }
-    if (this.cudaWorker) {
       try {
-        this.cudaWorker.kill();
+        proc.kill(force ? 'SIGKILL' : undefined);
+      } catch (_e) {
+        try {
+          proc.kill();
+        } catch (_e2) {
+          // ignore
+        }
+      }
+    }
+
+    if (this.cudaWorker) {
+      const proc = this.cudaWorker;
+      this.cudaWorker = null;
+      try {
+        proc.kill(force ? 'SIGKILL' : undefined);
+      } catch (_e) {
+        try {
+          proc.kill();
+        } catch (_e2) {
+          // ignore
+        }
+      }
+    }
+
+    if (hadAny) {
+      this.emit('worker', this.getWorkerStatus());
+    }
+  }
+
+  /**
+   * Immediately halt any active transcription, clear pending queue items,
+   * and kill both CUDA and ONNX worker processes to release VRAM and system RAM.
+   */
+  stopAndUnload() {
+    this.stopGeneration += 1;
+
+    const cancelledActive = this.activeJob ? this.activeJob.filename : null;
+    const cancelledPendingCount = this.queue.length;
+    const beforeWorker = this.getWorkerStatus();
+
+    this.queue = [];
+    this.activeJob = null;
+
+    const cancelErr = new Error('Transcription stopped by user.');
+    cancelErr.userCancelled = true;
+
+    for (const { reject } of this.cudaPendingRpc.values()) {
+      reject(cancelErr);
+    }
+    this.cudaPendingRpc.clear();
+
+    for (const { reject } of this.pendingRpc.values()) {
+      reject(cancelErr);
+    }
+    this.pendingRpc.clear();
+
+    this._killWorker({ force: true });
+
+    if (typeof global.gc === 'function') {
+      try {
+        global.gc();
       } catch (_e) {
         // ignore
       }
-      this.cudaWorker = null;
     }
+
+    const summary = {
+      stopped: true,
+      cancelledActive,
+      cancelledPendingCount,
+      unloadedCuda: beforeWorker.cudaLoaded,
+      unloadedOnnx: beforeWorker.onnxLoaded,
+      worker: this.getWorkerStatus(),
+      queue: this.getState().queue,
+    };
+
+    this.emit('queue', summary.queue);
+    this.emit('worker', summary.worker);
+    this.emit('stopped', summary);
+
+    return summary;
   }
 
   _scheduleIdleUnload() {
@@ -394,7 +482,10 @@ class WhisperService extends EventEmitter {
         reject(err);
       }
       this.cudaPendingRpc.clear();
-      if (this.cudaWorker === child) this.cudaWorker = null;
+      if (this.cudaWorker === child) {
+        this.cudaWorker = null;
+        this.emit('worker', this.getWorkerStatus());
+      }
     });
 
     child.on('exit', (code, signal) => {
@@ -406,10 +497,14 @@ class WhisperService extends EventEmitter {
         reject(exitErr);
       }
       this.cudaPendingRpc.clear();
-      if (this.cudaWorker === child) this.cudaWorker = null;
+      if (this.cudaWorker === child) {
+        this.cudaWorker = null;
+        this.emit('worker', this.getWorkerStatus());
+      }
     });
 
     this.cudaWorker = child;
+    this.emit('worker', this.getWorkerStatus());
     return this.cudaWorker;
   }
 
@@ -457,7 +552,10 @@ class WhisperService extends EventEmitter {
         reject(err);
       }
       this.pendingRpc.clear();
-      if (this.worker === child) this.worker = null;
+      if (this.worker === child) {
+        this.worker = null;
+        this.emit('worker', this.getWorkerStatus());
+      }
     });
 
     child.on('exit', (code, signal) => {
@@ -470,10 +568,14 @@ class WhisperService extends EventEmitter {
         reject(exitErr);
       }
       this.pendingRpc.clear();
-      if (this.worker === child) this.worker = null;
+      if (this.worker === child) {
+        this.worker = null;
+        this.emit('worker', this.getWorkerStatus());
+      }
     });
 
     this.worker = child;
+    this.emit('worker', this.getWorkerStatus());
     return this.worker;
   }
 
@@ -492,6 +594,7 @@ class WhisperService extends EventEmitter {
       models: listModelsWithStatus(),
       languages: LANGUAGES,
       hardware: this.hardware,
+      worker: this.getWorkerStatus(),
       download: { ...this.downloadState },
       diarization: {
         status: getDiarizationModelStatus(),
@@ -647,8 +750,8 @@ class WhisperService extends EventEmitter {
     if (this.activeJob && this.config.modelId === modelId) {
       throw new Error('Cannot delete the model currently transcribing audio.');
     }
-    if (this.worker) {
-      this._killWorker();
+    if (this.worker || this.cudaWorker) {
+      this._killWorker({ force: true });
     }
     const models = deleteDownloadedModel(modelId);
     this.emit('models', models);
@@ -717,8 +820,8 @@ class WhisperService extends EventEmitter {
     if (this.activeJob && this.config.diarizationEnabled) {
       throw new Error('Cannot delete diarization models while transcribing.');
     }
-    if (this.worker) {
-      this._killWorker();
+    if (this.worker || this.cudaWorker) {
+      this._killWorker({ force: true });
     }
     deleteDiarizationModels();
     this.diarizationDownloadState = {
@@ -792,8 +895,18 @@ class WhisperService extends EventEmitter {
   async _processNext() {
     if (this.processingQueue || this.queue.length === 0) return;
     this.processingQueue = true;
+    const loopGen = this.stopGeneration;
+
+    const assertNotStopped = (gen) => {
+      if (this.stopGeneration !== gen) {
+        const err = new Error('Transcription stopped by user.');
+        err.userCancelled = true;
+        throw err;
+      }
+    };
 
     while (this.queue.length > 0) {
+      const myGen = this.stopGeneration;
       const job = this.queue.shift();
       this.activeJob = {
         filename: job.filename,
@@ -807,12 +920,15 @@ class WhisperService extends EventEmitter {
         const resolvedDevice = await resolveWhisperDevice(job.config.device, {
           hardware: this.hardware,
         });
+        assertNotStopped(myGen);
+
         const effectiveConfig = { ...job.config, device: resolvedDevice };
         const modelInfo = getModelInfo(job.config.modelId);
 
         // Stream-download speaker diarization models (~42 MB) if enabled & not cached yet
         if (job.config.diarizationEnabled && !getDiarizationModelStatus().downloaded && !this.diarizationDownloadState.active) {
           await this.downloadDiarization();
+          assertNotStopped(myGen);
         }
 
         let result;
@@ -823,6 +939,7 @@ class WhisperService extends EventEmitter {
             // Stream-download CTranslate2 CUDA model to disk first if not cached
             if (!isCudaModelDownloaded(job.config.modelId) && !this.downloadState.active) {
               await this.downloadModel(job.config.modelId, { device: 'cuda' });
+              assertNotStopped(myGen);
             }
 
             result = await this._callCudaWorker('transcribe', {
@@ -836,6 +953,7 @@ class WhisperService extends EventEmitter {
                 downloadRoot: FASTER_WHISPER_DIR,
               },
             });
+            assertNotStopped(myGen);
 
             // Optional pure-Node sherpa-onnx speaker diarization aligned onto CUDA Whisper chunks
             if (job.config.diarizationEnabled) {
@@ -845,15 +963,20 @@ class WhisperService extends EventEmitter {
                   chunks: result.chunks,
                   config: effectiveConfig,
                 });
+                assertNotStopped(myGen);
                 result.chunks = diarResult.chunks;
                 result.speakers = diarResult.speakers;
                 result.diarizationSegments = diarResult.diarizationSegments;
                 result.diarizationMs = diarResult.diarizationMs;
               } catch (dErr) {
+                if (dErr.userCancelled || this.stopGeneration !== myGen) throw dErr;
                 result.diarizationError = dErr.message;
               }
             }
           } catch (cudaErr) {
+            if (cudaErr.userCancelled || this.stopGeneration !== myGen) {
+              throw cudaErr;
+            }
             // Automatic fallback to ONNX CPU if CUDA fails
             this.emit('deviceFallback', {
               filename: job.filename,
@@ -865,17 +988,20 @@ class WhisperService extends EventEmitter {
             usedDevice = 'cpu';
             if (!isModelDtypeDownloaded(job.config.modelId, job.config.dtype) && !this.downloadState.active) {
               await this.downloadModel(job.config.modelId, { dtype: job.config.dtype, device: 'cpu' });
+              assertNotStopped(myGen);
             }
             result = await this._callWorker('transcribe', {
               filePath: job.filePath,
               filename: job.filename,
               config: { ...effectiveConfig, device: 'cpu' },
             });
+            assertNotStopped(myGen);
           }
         } else {
           // ONNX backend (webgpu / cpu / dml)
           if (!isModelDtypeDownloaded(job.config.modelId, job.config.dtype) && !this.downloadState.active) {
             await this.downloadModel(job.config.modelId, { dtype: job.config.dtype, device: resolvedDevice });
+            assertNotStopped(myGen);
           }
 
           try {
@@ -884,7 +1010,11 @@ class WhisperService extends EventEmitter {
               filename: job.filename,
               config: effectiveConfig,
             });
+            assertNotStopped(myGen);
           } catch (firstErr) {
+            if (firstErr.userCancelled || this.stopGeneration !== myGen) {
+              throw firstErr;
+            }
             if (resolvedDevice !== 'cpu') {
               this.emit('deviceFallback', {
                 filename: job.filename,
@@ -899,11 +1029,14 @@ class WhisperService extends EventEmitter {
                 filename: job.filename,
                 config: { ...effectiveConfig, device: 'cpu' },
               });
+              assertNotStopped(myGen);
             } else {
               throw firstErr;
             }
           }
         }
+
+        assertNotStopped(myGen);
 
         const transcriptData = {
           filename: job.filename,
@@ -961,6 +1094,9 @@ class WhisperService extends EventEmitter {
         this.emit('transcript', transcriptData);
         this.emit('models', listModelsWithStatus());
       } catch (err) {
+        if (err && (err.userCancelled || this.stopGeneration !== myGen)) {
+          break;
+        }
         this.recentCompleted.unshift({
           filename: job.filename,
           ok: false,
@@ -974,13 +1110,19 @@ class WhisperService extends EventEmitter {
           error: err.message,
         });
       } finally {
-        this.activeJob = null;
+        if (this.activeJob && this.activeJob.filename === job.filename) {
+          this.activeJob = null;
+        }
         this.emit('queue', this.getState().queue);
       }
     }
 
     this.processingQueue = false;
-    this._scheduleIdleUnload();
+    if (this.queue.length > 0) {
+      this._processNext();
+    } else if (this.stopGeneration === loopGen) {
+      this._scheduleIdleUnload();
+    }
   }
 
   async shutdown() {

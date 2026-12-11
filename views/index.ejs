@@ -600,6 +600,21 @@
           </label>
         </div>
 
+        <!-- Worker Runtime & Memory Control -->
+        <div class="whisper-runtime-card" id="whisperRuntimeCard">
+          <div class="whisper-runtime-info">
+            <div class="whisper-runtime-title">
+              <strong>Transcription Worker &amp; Memory</strong>
+              <span class="model-tag" id="whisperRuntimeBadge">Idle</span>
+            </div>
+            <div class="hint mono" id="whisperRuntimeStatus">Idle — no Whisper model loaded in RAM/VRAM.</div>
+            <div class="hint whisper-runtime-note hidden" id="whisperRuntimeNote"></div>
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" id="stopWhisperBtn">
+            ■ Stop Transcribing &amp; Release RAM
+          </button>
+        </div>
+
         <!-- Live Model Download Progress -->
         <div id="whisperDownloadBox" class="whisper-download-box hidden">
           <div class="progress-header">

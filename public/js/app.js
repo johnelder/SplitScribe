@@ -203,6 +203,11 @@
   const whisperSavedPill = document.getElementById('whisperSavedPill');
   const whisperEnabledInput = document.getElementById('whisperEnabled');
   const whisperAutoTranscribeInput = document.getElementById('whisperAutoTranscribe');
+  const whisperRuntimeCard = document.getElementById('whisperRuntimeCard');
+  const whisperRuntimeBadge = document.getElementById('whisperRuntimeBadge');
+  const whisperRuntimeStatus = document.getElementById('whisperRuntimeStatus');
+  const whisperRuntimeNote = document.getElementById('whisperRuntimeNote');
+  const stopWhisperBtn = document.getElementById('stopWhisperBtn');
   const whisperDownloadBox = document.getElementById('whisperDownloadBox');
   const whisperDownloadTitle = document.getElementById('whisperDownloadTitle');
   const whisperDownloadPct = document.getElementById('whisperDownloadPct');
@@ -1442,7 +1447,40 @@
       ? `<strong>Transcribing:</strong> <span class="mono">${escapeHtml(q.activeJob.filename)}</span> (${escapeHtml(q.activeJob.modelId)})`
       : 'Preparing next Whisper job…';
     const queueText = pendingCount > 0 ? `<span>· ${pendingCount} piece(s) queued</span>` : '';
-    whisperQueueBanner.innerHTML = `<span class="pulse-dot"></span> ${activeText} ${queueText}`;
+    whisperQueueBanner.innerHTML = `<span class="pulse-dot"></span> ${activeText} ${queueText} <button type="button" class="btn btn-danger btn-sm whisper-queue-stop-btn" data-whisper-stop="1">■ Stop &amp; Release RAM</button>`;
+  }
+
+  function renderWhisperRuntimeUI() {
+    if (!whisperRuntimeCard || !whisperRuntimeBadge || !whisperRuntimeStatus) return;
+    const q = whisperState.queue || {};
+    const w = whisperState.worker || {};
+    const pendingCount = Array.isArray(q.pending) ? q.pending.length : 0;
+    const loadedEngines = [];
+    if (w.cudaLoaded) loadedEngines.push('Native CUDA');
+    if (w.onnxLoaded) loadedEngines.push('ONNX');
+
+    if (q.activeJob) {
+      whisperRuntimeCard.classList.add('active');
+      whisperRuntimeBadge.textContent = pendingCount > 0 ? `Transcribing (+${pendingCount} queued)` : 'Transcribing';
+      whisperRuntimeBadge.className = 'model-tag busy';
+      const eng = loadedEngines.length > 0 ? ` · ${loadedEngines.join(' + ')} loaded` : '';
+      whisperRuntimeStatus.textContent = `Active: ${q.activeJob.filename} (${q.activeJob.modelId})${eng}`;
+    } else if (pendingCount > 0) {
+      whisperRuntimeCard.classList.add('active');
+      whisperRuntimeBadge.textContent = `${pendingCount} Queued`;
+      whisperRuntimeBadge.className = 'model-tag busy';
+      whisperRuntimeStatus.textContent = `${pendingCount} piece(s) waiting in transcription queue.`;
+    } else if (w.loaded) {
+      whisperRuntimeCard.classList.add('active');
+      whisperRuntimeBadge.textContent = 'Model Loaded';
+      whisperRuntimeBadge.className = 'model-tag downloaded';
+      whisperRuntimeStatus.textContent = `${loadedEngines.join(' + ')} worker warm in RAM/VRAM (auto-unloads after 45s idle).`;
+    } else {
+      whisperRuntimeCard.classList.remove('active');
+      whisperRuntimeBadge.textContent = 'Idle';
+      whisperRuntimeBadge.className = 'model-tag';
+      whisperRuntimeStatus.textContent = 'Idle — no Whisper model loaded in RAM/VRAM.';
+    }
   }
 
   function renderWhisperModels() {
@@ -1525,6 +1563,7 @@
     updateWhisperNavUI();
     updateWhisperLanguageLock();
     renderHardwareInfo();
+    renderWhisperRuntimeUI();
     renderWhisperDownloadBox();
     if (rebuildModels) {
       renderWhisperModels();
@@ -1630,6 +1669,55 @@
       });
     } catch (err) {
       showAlert(`Could not queue transcription: ${err.message}`);
+    }
+  }
+
+  let whisperRuntimeNoteTimer = null;
+  function showWhisperRuntimeNote(text) {
+    if (!whisperRuntimeNote) return;
+    whisperRuntimeNote.textContent = text;
+    whisperRuntimeNote.classList.remove('hidden');
+    clearTimeout(whisperRuntimeNoteTimer);
+    whisperRuntimeNoteTimer = setTimeout(() => {
+      whisperRuntimeNote.classList.add('hidden');
+    }, 6000);
+  }
+
+  async function stopWhisperAndReleaseRam() {
+    if (stopWhisperBtn) stopWhisperBtn.disabled = true;
+    showAlert(null);
+    try {
+      const data = await apiRequest('/api/whisper/stop', { method: 'POST' });
+      if (data.state) {
+        whisperState = {
+          ...data.state,
+          config: { ...data.state.config, ...(readStorage(STORAGE_KEYS.whisper) || {}) },
+        };
+      } else {
+        whisperState.queue = data.queue || { activeJob: null, pending: [], recentCompleted: [] };
+        whisperState.worker = data.worker || { loaded: false, cudaLoaded: false, onnxLoaded: false };
+      }
+
+      const actions = [];
+      if (data.cancelledActive) actions.push(`halted ${data.cancelledActive}`);
+      if (data.cancelledPendingCount > 0) actions.push(`cleared ${data.cancelledPendingCount} queued`);
+      const freed = [];
+      if (data.unloadedCuda) freed.push('CUDA');
+      if (data.unloadedOnnx) freed.push('ONNX');
+      if (freed.length > 0) actions.push(`unloaded ${freed.join(' + ')} model`);
+
+      showWhisperRuntimeNote(
+        actions.length > 0
+          ? `Done: ${actions.join(', ')} — RAM/VRAM released.`
+          : 'Already idle — no active transcription or loaded Whisper model in RAM.'
+      );
+
+      renderWhisperUI({ rebuildRecordings: true, rebuildModels: false });
+      renderRunningTranscript();
+    } catch (err) {
+      showAlert(`Could not stop Whisper: ${err.message}`);
+    } finally {
+      if (stopWhisperBtn) stopWhisperBtn.disabled = false;
     }
   }
 
@@ -2794,6 +2882,16 @@
     }
   });
 
+  if (stopWhisperBtn) {
+    stopWhisperBtn.addEventListener('click', stopWhisperAndReleaseRam);
+  }
+
+  whisperQueueBanner.addEventListener('click', (ev) => {
+    if (ev.target.closest('[data-whisper-stop]')) {
+      stopWhisperAndReleaseRam();
+    }
+  });
+
   downloadDiarBtn.addEventListener('click', async () => {
     try {
       await apiRequest('/api/whisper/diarization/download', { method: 'POST' });
@@ -2955,8 +3053,21 @@
       renderHardwareInfo();
     });
 
+    es.addEventListener('whisperWorker', (ev) => {
+      whisperState.worker = JSON.parse(ev.data);
+      renderWhisperRuntimeUI();
+    });
+
     es.addEventListener('whisperQueue', (ev) => {
       whisperState.queue = JSON.parse(ev.data);
+      renderWhisperUI({ rebuildRecordings: true, rebuildModels: false });
+      renderRunningTranscript();
+    });
+
+    es.addEventListener('whisperStopped', (ev) => {
+      const info = JSON.parse(ev.data);
+      if (info.worker) whisperState.worker = info.worker;
+      if (info.queue) whisperState.queue = info.queue;
       renderWhisperUI({ rebuildRecordings: true, rebuildModels: false });
       renderRunningTranscript();
     });

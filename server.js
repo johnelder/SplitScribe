@@ -163,7 +163,20 @@ whisper.on('models', (models) => broadcast('whisperModels', models));
 whisper.on('download', (dl) => broadcast('whisperDownload', dl));
 whisper.on('diarization', (diar) => broadcast('whisperDiarization', diar));
 whisper.on('hardware', (hw) => broadcast('whisperHardware', hw));
+whisper.on('worker', (w) => broadcast('whisperWorker', w));
 whisper.on('queue', (q) => broadcast('whisperQueue', q));
+whisper.on('stopped', (info) => {
+  const parts = [];
+  if (info.cancelledActive) parts.push(`halted ${info.cancelledActive}`);
+  if (info.cancelledPendingCount > 0) parts.push(`cleared ${info.cancelledPendingCount} queued job(s)`);
+  const unloaded = [];
+  if (info.unloadedCuda) unloaded.push('CUDA');
+  if (info.unloadedOnnx) unloaded.push('ONNX');
+  if (unloaded.length > 0) parts.push(`unloaded ${unloaded.join(' + ')} worker`);
+  const detail = parts.length > 0 ? parts.join(', ') : 'no active jobs or loaded workers';
+  recorder.logEvent('WHISPER_STOPPED', `Whisper stopped & RAM released (${detail})`, info);
+  broadcast('whisperStopped', info);
+});
 whisper.on('transcript', (data) => {
   const preview = data.text ? `"${data.text.slice(0, 110)}${data.text.length > 110 ? '…' : ''}"` : '(no speech detected)';
   const spkNote =
@@ -496,6 +509,15 @@ app.post('/api/whisper/transcribe', (req, res) => {
     res.status(202).json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/whisper/stop', (_req, res) => {
+  try {
+    const result = whisper.stopAndUnload();
+    res.json({ ok: true, ...result, state: whisper.getState() });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
   }
 });
 
